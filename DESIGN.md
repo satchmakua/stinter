@@ -1,0 +1,965 @@
+# Stinter — Design
+
+> Run a threaded Python program under Stinter and it names the shared objects whose
+> reference counts the threads fight over, the lines that touch them, and what it is worth
+> to fix each one, measured rather than guessed.
+
+**Status:** Design draft, 2026-12-02. Parked until I have a free slot. · **Language:** Rust core,
+Python command line · **Stack target:** free-threaded CPython 3.14 and 3.15 on Linux x86-64 and
+aarch64, shipped as a PyPI wheel
+
+Name: **Stinter**. On a medieval common, the stinter set each commoner's *stint*: how many
+animals they could put on the shared pasture, so nobody grazed it bare. Here threads are the
+commoners and a shared Python object is the pasture. Alternate: Narrows. Checked 2026-12-02:
+no `stinter` on PyPI or crates.io; on GitHub, three small unrelated repositories (a 2016
+Laravel tool with 2 stars, two empty ones).
+
+**This is the single source of truth** for what Stinter is and why it is built this way. When
+the design and the code disagree, the design wins, or this doc is wrong and gets fixed first.
+
+Every claim about another tool or about CPython's internals links its source. Facts were
+checked on 2026-12-02 unless a date says otherwise. Numbers marked *measured* come from my
+own runs on 2026-12-02 (section 4).
+
+---
+
+## 1. Concept
+
+### 1.1 The problem, in plain words
+
+Python 3.13 and later can be built without the GIL (the global interpreter lock, which let only
+one thread run Python code at a time). In this *free-threaded* build, threads run Python in
+parallel, and Python 3.14 made the build officially supported
+([PEP 779](https://peps.python.org/pep-0779/)). Many threaded programs still get
+no faster, or get slower, as threads are added.
+
+The most common hidden cause is **reference-count contention**. Every Python object carries a
+counter of how many places refer to it. Passing an object to a function, storing it, or calling
+it adds one; letting go subtracts one. In the free-threaded build each object has an owning
+thread. The owner updates a private counter cheaply; every other thread must update a second,
+shared counter with an atomic instruction
+([refcount.h](https://github.com/python/cpython/blob/3.15/Include/refcount.h),
+[the free-threading howto](https://docs.python.org/3.15/howto/free-threading-python.html)).
+When many threads do that to the same object at once, the processor cores pass the same 64-byte
+piece of memory (a *cache line*) back and forth between them, and each update waits for it.
+The program spends its time moving one counter between cores.
+
+Nothing in the program says so. The code looks parallel; a CPU profiler shows time spent
+"inside" ordinary interpreter functions. What I need to know is *which object*, *which lines*,
+and *what fixing it would buy*. No existing tool says that (section 1.3).
+
+### 1.2 What it looks like
+
+```sh
+python3.15t -m pip install stinter
+python3.15t -m stinter run -- python3.15t app.py --workers 16
+```
+
+The program runs as usual. At the end Stinter prints, for each contended object, its type, where
+it was created or which global name holds it, how many threads used it at once, how much of
+the threads' time went to its counter, the lines in each thread that took and dropped
+references to it, and the fix that fits that kind of object. Then:
+
+```sh
+python3.15t -m stinter try --immortal app:SHARED_CONFIG -- python3.15t app.py --workers {threads}
+```
+
+reruns the program at 1, 2, 4, 8 and 16 threads with that one object made *immortal* (its
+counter never written again), and prints the before and after throughput. That is the number
+a fix is worth, before anyone writes the fix.
+
+### 1.3 Is the gap real? The survey
+
+My first look at this idea rested on a forum quote and two searches. I checked deeper. In
+summary: **every existing tool either shows where time goes by function, or shows contended
+memory by address, and none of them names the Python object.** People today find these
+objects by guessing and then testing the guess by hand with `ctypes` (CPython issue 159157 and
+modern-di issue 435 both did exactly that). The gap is real. The closest thing to a fix is
+CPython growing its own detector; section 9 covers that risk.
+
+| Tool | What it shows today | What it doesn't |
+|---|---|---|
+| The forum thread that started this ([discuss.python.org, June 2025](https://discuss.python.org/t/slower-performance-with-disable-gil-on-threaded-nearest-neighbor-benchmark-10m-points/95365)) | Steering Council member Thomas Wouters, 2025-06-13: no ready-to-use tools to detect reference-count contention yet, "but it's something that's being looked at". Core developer Neil Schemenauer found the cause by reading a samply flame graph: time in `_Py_DecRefShared`. | Seventeen months later I found no such tool shipped. |
+| CPython issue [159157](https://github.com/python/cpython/issues/159157) (opened 2026-10-10, open) | A `functools.partial` shared by 24 threads: 6.37x speedup on 3.14.3, 0.20x on 3.15.0rc3 (calls per second fall as threads are added). Cause: a use-after-free fix made `partial_vectorcall` take and drop references to the partial's fields on every call. | Found by hand: the author made the objects immortal with `ctypes` and saw 5.43x return. No profiler named. |
+| modern-di issue [435](https://github.com/modern-python/modern-di/issues/435) (opened and closed 2026-08-30, "won't fix") | Resolving the same singleton from 4 threads: 0.64x; a plain shared `dict.get`: 0.28x. | Found by a thread-isolation sweep and a `ctypes` experiment. Closed because the only lever they had, immortalization, can't ship from Python code. |
+| Quansight, [Scaling NumPy on Free-Threaded Python](https://labs.quansight.org/blog/scaling-numpy-on-free-threaded-python) (Kumar Aditya, 2026-07-29) | Three kinds of bottleneck: lock contention, reference-count contention on shared global objects (NumPy's default memory handler `PyCapsule`), and allocator contention. Found with samply flame graphs. Fixes made NumPy's reproducer about 30 times faster at 32 threads, and added `PyUnstable_SetImmortal` to CPython 3.15. | Names functions, not objects. Each object was identified by an expert reading C code. |
+| [py-free-threading.github.io](https://py-free-threading.github.io/) (the community porting guide) | Its [profiling page](https://py-free-threading.github.io/profiling/) recommends samply (or perf, or dtrace). Its [debugging page](https://py-free-threading.github.io/debugging/) covers race-finding tools: ThreadSanitizer, pytest-run-parallel. | No page on finding contention; no dedicated tool named. |
+| Meta's [ft_utils](https://facebookincubator.github.io/ft_utils/local_api.html) | Fixes, not detection: `LocalWrapper` gives each thread a handle so the wrapped object's count stays thread-local; `ConcurrentDict` and atomics for shared state. | Tells you how to fix a contended object once you know which one. |
+| [cereggii](https://github.com/dpdani/cereggii) | Same role: `ThreadHandle`, used in the forum thread to take the nearest-neighbour benchmark from 3.61 s to 0.83 s. | Same. |
+| CPython [`Tools/ftscalingbench`](https://github.com/python/cpython/tree/main/Tools/ftscalingbench) | 28 micro-benchmarks run on one thread and on N threads; prints "Nx faster" or "Nx slower" per benchmark. CPython's own regression check. | A benchmark, not a profiler: says *that* a pattern doesn't scale, not *why* in someone else's program. |
+| [`perf c2c`](https://man7.org/linux/man-pages/man1/perf-c2c.1.html) (Linux) | Samples loads and stores with their data addresses and reports the cache lines that bounce between cores (HITM: a load hit a line another core had modified), with the instructions involved. Exactly the hardware truth. On AMD it needs IBS (Instruction-Based Sampling) and works only per-CPU, not per process ([AMD support patches](https://lore.kernel.org/lkml/20220525093938.4101-1-ravi.bangoria@amd.com/)); not supported on Zen 3 ([perf-amd-ibs](https://man7.org/linux/man-pages/man1/perf-amd-ibs.1.html)). | Addresses and C instructions only: no Python objects, no Python lines. Needs bare-metal Linux with IBS or Intel PEBS; *measured*: fails in WSL2 (section 4). |
+| [samply](https://github.com/mstange/samply) (0.13.1, 2025-02-01; repository active 2026-11-23) | The guide's recommended profiler: per-thread flame graphs in the Firefox Profiler, Python frames on Linux with `-X perf`. | Shows `_Py_DecRefShared` or `partial_vectorcall` as hot; can't say on which object. |
+| [py-spy](https://github.com/benfred/py-spy/releases/tag/v0.4.4) (0.4.4, 2026-11-19, added free-threaded support) | Samples Python stacks from outside the process. | Sees where threads are, not which objects' counters they write. |
+| CPython 3.15's [`profiling.sampling`](https://docs.python.org/3.15/library/profiling.sampling.html) (Tachyon) | New in 3.15: wall, CPU, GIL and exception modes; flame graphs, heat maps, per-thread views. | No mode for contention or reference counts. |
+| [Scalene](https://github.com/plasma-umass/scalene/releases) (2.3.0, 2026, free-threaded support) | Line-level CPU, memory and GPU time, per thread. | No contention or object attribution. |
+| [memray](https://bloomberg.github.io/memray/changelog.html) (1.18.0, free-threaded 3.14) | Memory allocations and who made them. | Allocation, not contention. |
+| [Coz](https://github.com/plasma-umass/coz) (causal profiler) | Predicts what speeding up a line is worth, for C, C++ and Rust. | Its README says it does not support interpreted languages such as Python, and likely never will. |
+| Intel [VTune](https://www.intel.com/content/www/us/en/docs/vtune-profiler/user-guide/2026-1/python-code-analysis.html) (2026.1) | For Python: Hotspots, Threading, and Memory Consumption (Linux) analyses. | No Python object mapping for contended memory. |
+| AMD [uProf](https://www.amd.com/en/developer/uprof.html) (5.3, June 2026) | IBS sampling on AMD; release 5.2 (2025-12-11) added Python application profiling, listed for Python 3.10, through its Hotspots configuration. | No free-threaded build mentioned; no object mapping. |
+| CPython's statistics build (`--enable-pystats`, [pystats.h](https://github.com/python/cpython/blob/3.15/Include/cpython/pystats.h)) | Totals of reference-count increments and decrements across the whole run. | A special interpreter build; totals only, no objects. |
+
+**Decision: build it.** Stinter is new work, not an improvement to one of these. Section 2.4 says
+why none of them is the right base.
+
+### 1.4 Engineering pillars
+
+1. **Seeing the shared counter writes without slowing them down.** The thing being measured is
+   a few nanoseconds of contention, millions of times a second. A probe that costs more than
+   the event changes the program it measures: the kernel's uprobes cost a 5x slowdown in my
+   test (section 4). Stinter patches one interpreter function in memory and samples 1 call in 64
+   (section 4.2).
+2. **From a pointer to a name a person recognises.** A raw address is useless. The report must
+   say "the `functools.partial` bound to `SHARED` in `partial_toy.py`, line 19", with the lines
+   in each thread that touch it, without ever dereferencing a pointer to an object that might
+   be dead (section 4.4).
+3. **Telling contention from mere sharing, and putting a number on it.** An object used by one
+   worker thread but created by the main thread takes the same slow path without any fight
+   (*measured*, section 4). Only objects used by several threads at once, at a cost well above
+   the uncontended cost on this machine, are findings. And the gain from a fix is measured by
+   rerunning with the object made immortal, not estimated from a model (section 6.5).
+
+---
+
+## 2. Goals / Non-goals
+
+### 2.1 Goals
+
+- **G1. Names the object.** On every reproducer in the benchmark (section 7), the first finding
+  is the object a human expert identified, with its type, its creation site or global name, and
+  the lines that touch it.
+- **G2. No false alarms.** Zero findings on the control programs, and none on any
+  `ftscalingbench` benchmark that scales to at least half the thread count.
+- **G3. Cheap.** At most 5% fewer operations per second at 16 threads with Stinter attached, on
+  every reproducer.
+- **G4. A measured number for each fix.** `stinter try` prints the throughput curve with and
+  without the object made immortal, at 1, 2, 4, 8 and 16 threads.
+- **G5. Runs where people run Python.** No root, no kernel module, no hardware counters, no
+  special interpreter build: works in containers, CI runners, cloud VMs and WSL2.
+- **G6. Receipts.** At least one fix found with Stinter is merged upstream in a real library,
+  with before and after curves published.
+
+**It has failed if** a library maintainer runs it on a program that doesn't scale, it names
+nothing or names the wrong thing, and they go back to samply.
+
+### 2.2 Non-goals (v1)
+
+- **Lock contention and allocator contention.** Quansight lists both beside reference counts.
+  v1 reports reference-count contention only; lock contention on objects' built-in mutexes is
+  the first thing after v1 (M7), because the same mechanism sees it (section 9). Allocator
+  contention is out: it shows up in any CPU profiler as time in `malloc` and `free`, and there
+  is no object to name. CPython 3.15 already routes raw allocations through mimalloc on this
+  build ([What's New in 3.15](https://docs.python.org/3.15/whatsnew/3.15.html)).
+- **False sharing between different objects** (two objects' fields on one cache line). Only
+  the hardware mode (M5) can see it; v1 reports it there as a note, not a finding.
+- **Windows and macOS.** Section 3.2.
+- **GIL builds and Python 3.13t.** With the GIL there is no contention of this kind. 3.13's
+  free-threaded build was experimental and its internals differ.
+- **Attaching to a running process.** v1 starts the program itself. Attaching needs eBPF uprobes
+  (Linux, root, 5x slowdown) and is a later feature.
+- **Fixing code automatically.** Stinter suggests and measures. It never edits the program.
+- **A causal model of speed-ups** (what Coz does for C). The `try` experiment measures one
+  object at a time instead.
+- **A graphical interface.** Text and JSON. The JSON is stable so a viewer can come later.
+- **PyPy, GraalPy, or C extensions' own atomics.** CPython's object counters only.
+
+### 2.3 Constraints
+
+- One maintainer, in spare hours. The native part stays small: one patched function, one ring
+  buffer per thread, one collector thread.
+- My machine: a 16-core Ryzen 9 8940HX (Zen 4), Windows 11, WSL2 with Ubuntu 26.04.1. Everything
+  in v1 must be developable and testable there; only M5 needs Linux booted directly.
+- A public MIT repository.
+
+### 2.4 Build on what?
+
+| Candidate | Why not the base |
+|---|---|
+| samply | A Rust sampler built on the kernel's `perf_event` interface and on ETW on Windows. It sees the process from outside, by timer. Reference-count writes are invisible to it except as time spent in a function; adding object identity would mean adding an in-process component it was never designed to have. |
+| py-spy | Reads the target's memory from outside, by timer. It can read objects, but it can't see which object a thread is about to write, because the pointer lives in a register for a few nanoseconds. Same vantage problem. |
+| CPython's `profiling.sampling` | Same out-of-process design as py-spy. A contribution would also ride CPython's release train: features land in 3.16 at the earliest (feature freeze 2027-05-04, release 2027-10-05, [PEP 826](https://peps.python.org/pep-0826/)), which helps no one on 3.14 or 3.15. |
+| `perf c2c` | The right tool for hardware truth, and Stinter uses it as one, as an external program (M5). Not usable as the main mechanism: needs bare metal with IBS or PEBS. |
+| Forking a hook library (Frida) | [frida-gum](https://crates.io/crates/frida-gum) (0.17.2) can intercept functions on every platform, but its general interceptor adds work on every call and pulls in a large prebuilt library. Stinter needs exactly one hook with a fast path of a few instructions. It stays the fallback if aarch64 patching proves harder than planned. |
+
+**Decision:** a new tool. It reuses CPython's own debug offsets table (the one py-spy and
+Tachyon read) to find the current Python frame, and `perf c2c` as an external program for
+verification. Once it works, I offer CPython a small supported hook (section 9) so a future
+Stinter doesn't need to patch machine code.
+
+---
+
+## 3. Tech stack
+
+Versions are the current releases on 2026-12-02.
+
+| Layer | Choice | Why |
+|---|---|---|
+| In-process sampler (the *tap*) | **Rust** (stable), built as a Python extension with **PyO3 0.30** | The fast path runs inside every thread of the target, millions of times a second: no allocation, no locks, no Python. PyO3 supports free-threaded builds. |
+| Code patching, x86-64 | **iced-x86 1.22** | Decodes the first instructions of `_Py_DecRefShared` and re-encodes them, with their branches fixed up, in the trampoline. *Measured*: in 3.15.2 the function's first 20 bytes include a conditional jump to a `.cold` section, so relocation is not optional (section 4.1). |
+| Code patching, aarch64 | Hand-written: four-instruction absolute branch (`ldr x16, #8; br x16; .quad target`) and relocation of the displaced instructions | Fixed-width instructions make this small. frida-gum is the fallback. |
+| Symbols | **object 0.41** and `dladdr` | Turn return addresses into C function names (`partial_vectorcall`) for the report. |
+| Command line, report, experiments | **Python 3.14+**, standard library only (`argparse`, `json`, `ctypes`, `tracemalloc`, `gc`) | Runs inside the target interpreter, so it can look up the objects it found. No dependencies to install into someone's free-threaded environment. |
+| Charts for the benchmark | **matplotlib**, in the `bench` extra only | SVG curves for the README and the results page. |
+| Build | **maturin 1.16** | Builds the Rust extension and the Python package into one wheel. |
+| Wheels | `cp314-cp314t` and `cp315-cp315t`, `manylinux_2_28` x86_64 and aarch64 | One wheel per interpreter. Not the new free-threaded stable ABI (`abi3t`, [PEP 803](https://docs.python.org/3.15/whatsnew/3.15.html)): the tap depends on per-version internals anyway. |
+| Publishing | PyPI through GitHub Actions Trusted Publishing | No tokens. |
+| Tests | `cargo test`, **pytest**, the benchmark suite as an acceptance test | Section 6.8. |
+| CI | GitHub Actions, `ubuntu-24.04` and `ubuntu-24.04-arm`, interpreters from **uv** (python-build-standalone) | uv installs `3.14t` and `3.15t` in seconds, and its builds are what I measured on. |
+| Licence | **MIT** | |
+
+### 3.1 Supported Pythons
+
+Free-threaded CPython **3.14** (3.14.0 and later) and **3.15** (3.15.0 and later): the
+`python3.14t` and `python3.15t` builds from python.org, distribution packages, uv and
+conda-forge. **3.16** from its first beta (2027-05-04, [PEP 826](https://peps.python.org/pep-0826/)),
+tested against alphas in CI from 3.16.0a3 (2026-12-15).
+
+On startup the tap checks `sysconfig.get_config_var("Py_GIL_DISABLED")` and
+`sys._is_gil_enabled()`. On a GIL build, or when an extension has switched the GIL back on, it
+exits with: "This interpreter is running with the GIL, so threads can't contend on reference
+counts. Run under python3.14t or python3.15t with the GIL off."
+
+### 3.2 Platforms
+
+**v1: Linux x86-64 and aarch64, glibc.** That includes WSL2, containers, CI runners and cloud
+VMs, because the tap needs no hardware counters (G5).
+
+**Native Windows is not in v1.** The tap patches machine code; Windows needs a second patcher
+(the Windows x64 calling convention passes the first argument in `rcx`, not `rdi`;
+`VirtualProtect` instead of `mprotect`), a second CI target, and it has no hardware mode. My own
+machine runs the Linux build through WSL2. python.org ships free-threaded Windows builds, so
+Windows is the first port after v1 (M8).
+
+**macOS is not in v1** either: macOS restricts changes to the code pages of signed programs,
+and whether the common Python builds there allow the patch needs testing on a Mac I don't own.
+
+---
+
+## 4. Platform truth and the detection mechanism — get these exactly right
+
+### 4.1 What I measured on my machine
+
+All on 2026-12-02: WSL2 kernel 6.18.58.1, Ubuntu 26.04.1, perf 7.0.14 (package `linux-perf`; the
+`linux-tools-generic` package for kernel 7.0 has no `perf` binary), bpftrace from Ubuntu,
+CPython 3.15.2 and 3.14.10 free-threaded builds from uv. The probe scripts were throwaway; the
+results are here.
+
+| Check | Result |
+|---|---|
+| Performance counter devices in `/sys/bus/event_source/devices` | `cpu`, `software`, `tracepoint`, `kprobe`, `uprobe`, `breakpoint`, `msr`. **No `ibs_op` or `ibs_fetch`.** The kernel log says "Performance Events: Fam17h+ core perfctr, AMD PMU driver". |
+| Core counters: `perf stat -e cycles,instructions,cache-references,cache-misses` | **Work.** |
+| AMD core events in `perf list` | **Listed and counting**, including `ls_any_fills_from_sys.local_ccx` (cache lines filled from another core's cache in the same core complex). |
+| `perf mem record`, `perf c2c record`, with and without `-a` (all CPUs, which AMD needs) | **Fail:** "no PMU supports the memory events". `perf record -e ibs_op//` is rejected. |
+| `perf record -g` with `python -X perf` | **Works**: Python functions appear by name in the C stacks. |
+| uprobes and eBPF (bpftrace) on `_Py_DecRefShared` | **Work, with two catches.** uv's builds link libpython into the `python3.15t` executable, so a probe on `libpython3.15t.so` never fires; it has to name the executable. And the cost: with an entry probe, the 8-thread reproducer fell from 3.19M to about 0.63M calls a second (5x slower); with entry and return probes, to about 0.38M (8x). |
+
+So in WSL2 on this Ryzen: core counters yes, data-address sampling no, uprobes yes but too
+heavy to measure with. **`perf c2c` needs Linux booted directly** (the 8940HX is Zen 4, which
+the IBS support covers; Zen 3 is the generation the man page excludes). That is M5, and only
+M5.
+
+**The reproducer**, CPython issue 159157's shape: one module-level `functools.partial(f, 1)`,
+each thread calls it in a tight loop, 2 seconds per point after a warm-up. Calls per second,
+all threads together (*measured*):
+
+| Threads | 3.15.2, shared partial | 3.15.2, a partial per thread over its own copy of `f` | 3.15.2, shared partial made immortal | 3.14.10, shared partial |
+|---|---|---|---|---|
+| 1 | 17.3M | 16.9M | 23.1M | 5.0M |
+| 2 | 8.0M (0.46x) | 31.6M (1.87x) | 43.7M (1.90x) | 13.5M |
+| 4 | 5.4M (0.31x) | 60.3M (3.57x) | 76.3M (3.31x) | 27.5M |
+| 8 | 3.0M (0.18x) | 103.2M (6.10x) | 133.8M (5.81x) | 43.7M |
+| 16 | 3.0M (0.17x) | 149.3M (8.83x) | 182.7M (7.92x) | 105.9M |
+
+The 3.14.10 column was a first run with no warm-up and one second a point, so its single-thread
+figure is low; it shows the shape (3.14 scales, 3.15 doesn't), not a precise ratio. The issue's
+regression reproduces on my machine, and making the one object immortal (by hand, with
+`ctypes` and CPython's internal `_Py_SetImmortal`) takes 16 threads from 3.0M to 182.7M calls a
+second: **61 times the throughput.**
+
+**The counters tell the story without IBS.** `ls_any_fills_from_sys.local_ccx` over a 2-second
+run (*measured*): 0.77M fills for 33.4M calls on 1 thread (0.02 per call); 104.4M fills for
+6.9M calls on 8 threads (**15 per call**). Sampling that event put 63% of the fills in
+`partial_vectorcall` and 25% in `_Py_DecRefShared`. That says *which C functions*, and that
+cores are trading cache lines. It cannot say *which object*. That is the gap, seen on this
+machine.
+
+**Sharing is not contention** (*measured*): in the per-thread-copy run, each partial is created
+by the main thread and used by one worker, so every decrement takes the shared path. The probe
+counted 71,000 to 84,000 shared-path decrements per object, and the program scaled 8.8x. A tool
+that ranked objects by shared-path count would flag these. Stinter must not.
+
+### 4.2 The mechanism: a sampled hook on the shared-count path
+
+The options, and what each is for:
+
+| Mechanism | Verdict | Role |
+|---|---|---|
+| Hardware sampling of cache lines written by several cores (`perf c2c`, AMD IBS, Intel PEBS) | Ground truth, but needs bare metal with IBS or PEBS: not WSL2, not most cloud VMs, not macOS or Windows. Gives addresses, not objects. | **Verification** (M5): the benchmark's accuracy check, and `stinter verify` for people on bare-metal Linux. |
+| Probes on the shared path from outside (uprobes, eBPF) | Works without patching anything, but 5x slower on the reproducer (*measured*), and the probe's own trap changes the timing it measures. | **Later**: attaching to a running process. |
+| USDT markers | CPython's DTrace and SystemTap markers cover function entry and return, garbage collection and imports, not reference counts. | None. |
+| An instrumented interpreter build (`--enable-pystats`, or a patched build) | Would see every write, inline ones included, but nobody runs their program on a special build. | None, except CI tests of Stinter itself if needed. |
+| `sys.monitoring` | Reports Python-level events (calls, lines, branches). Reference counts happen below it, in C. | None. |
+| **An in-process hook on `_Py_DecRefShared`** | Sees the exact object pointer, the thread and the Python frame, for the cost of a jump and a counter on unsampled calls. No root, no hardware counters. | **Primary.** |
+
+**Why `_Py_DecRefShared` is the right place.** In the free-threaded build, `Py_DECREF` on an
+object the current thread doesn't own calls the out-of-line function `_Py_DecRefShared(op)`,
+which runs a compare-and-swap loop on `op->ob_ref_shared`
+([refcount.h](https://github.com/python/cpython/blob/3.15/Include/refcount.h),
+[object.c](https://github.com/python/cpython/blob/3.15/Objects/object.c)). Its one argument is
+the object. It is exported from the interpreter (`PyAPI_FUNC`) because every compiled extension
+module's `Py_DECREF` calls it, so its name and signature hold for a whole minor version. It is
+present in 3.14.10 and 3.15.2 (*measured* with `nm`). The increment side is different:
+`Py_INCREF` on a non-owned object is an inline `atomic add` in the caller, with no function to
+hook. Stinter therefore measures decrements and treats increments as their mirror image: in a
+contended loop each thread takes a reference and drops it, so the two counts match.
+
+**What the hook does.** At startup the tap finds `_Py_DecRefShared` with `dlsym`, decodes its
+first instructions, copies enough of them (at least 5 bytes on x86-64, 16 on aarch64) into a
+trampoline with their branches re-targeted, and overwrites the function's start with a jump to
+the hook. The page is made writable for the write and restored to read-and-execute after.
+
+```text
+_Py_DecRefShared:                  (patched entry)
+    jmp  stinter_hook
+
+stinter_hook:                      (fast path: every call)
+    dec  qword ptr fs:[countdown]  ; this thread's countdown, in thread-local storage
+    jnz  original                  ; not sampled: run the real function
+    jmp  stinter_sample            ; 1 in N calls
+
+original:                          (the displaced instructions, relocated)
+    mov  rax, [rdi+0x10]           ; e.g. 3.15.2's first instructions
+    ...
+    jmp  _Py_DecRefShared+20       ; back into the real function
+```
+
+`stinter_sample`, written in Rust, runs on about 1 call in 64:
+
+1. If this thread is already inside a sample (the real function freed something and that
+   decremented another object), go straight to `original`.
+2. Read the time stamp counter, the object's type pointer (`op->ob_type`, at offset 24), the
+   caller's return address, and the current Python frame: thread state from
+   `PyThreadState_GetUnchecked()`, then `current_frame`, `f_executable` (the code object) and
+   `instr_ptr`, at the offsets the running interpreter publishes in its own
+   `_Py_DebugOffsets` table ([pycore_debug_offsets.h](https://github.com/python/cpython/blob/3.15/Include/internal/pycore_debug_offsets.h),
+   [PEP 768](https://peps.python.org/768)).
+3. If the object is on the *hot list* and not yet pinned, pin it (section 4.4).
+4. Call the real function through the trampoline, read the time stamp counter again, and write
+   one record to this thread's ring buffer.
+5. Reset the countdown to a random number drawn so that the average is N (a geometric
+   distribution), so the sampling never falls into step with a loop.
+
+```rust
+/// One sampled call to `_Py_DecRefShared`. 48 bytes; written only by its own thread.
+#[repr(C)]
+pub struct Sample {
+    pub obj: u64,     // the PyObject* being released
+    pub ty: u64,      // obj->ob_type, read before the call
+    pub code: u64,    // the current Python frame's code object, or 0 outside Python code
+    pub instr: u64,   // that frame's instruction pointer (bytecode address)
+    pub caller: u64,  // return address: which C function dropped the reference
+    pub tsc: u64,     // time stamp counter at entry
+    pub cycles: u32,  // time stamp ticks spent inside the real _Py_DecRefShared
+    pub tid: u32,     // OS thread id
+}
+```
+
+Each thread gets a ring buffer of 65,536 records (3 MB), single producer, single consumer. A
+collector thread written in Rust, which never touches Python, drains every ring every 10 ms into
+per-object tables. A full ring drops samples and counts the drops; the report prints the drop
+count, which should be zero.
+
+**Default rate: 1 in 64.** On the reproducer at 8 threads that is about 140,000 samples a second
+across all threads; at about 100 ns each that costs about 14 ms of CPU a second across 16
+threads, well under G3's 5%. The unsampled path adds a jump, a decrement and a branch, around
+1 ns, to a function that takes tens to hundreds of nanoseconds when contended. `--rate` changes
+N.
+
+### 4.3 From samples to findings
+
+For each object address the collector keeps: sampled calls; the set of threads; the sampled
+cycles (median and sum); the 10 ms windows in which it appeared, and in how many of those two or
+more threads sampled it; and a table of (code object, instruction pointer, caller) to counts.
+
+**Calibration.** At startup the tap times 100,000 shared-path decrements on an object that only
+one helper thread touches. The median is this machine's *uncontended* cost.
+
+**An object is a finding when all of these hold:**
+
+```python
+# stinter/findings.py
+MIN_SAMPLES = 200          # enough to trust the medians
+MIN_THREADS = 2
+MIN_OVERLAP = 0.20         # share of its windows in which 2+ threads sampled it
+MIN_COST_RATIO = 3.0       # its median cycles / the calibrated uncontended median
+MIN_SHARE = 0.01           # estimated share of the threads' CPU time (below)
+
+def is_finding(o: ObjectStats, cal: Calibration, cpu_ticks: int) -> bool:
+    """True when the object's counter is fought over, not merely shared."""
+    return (
+        o.samples >= MIN_SAMPLES
+        and len(o.threads) >= MIN_THREADS
+        and o.overlap_windows / o.windows >= MIN_OVERLAP
+        and o.median_cycles >= MIN_COST_RATIO * cal.median_cycles
+        and o.est_ticks / cpu_ticks >= MIN_SHARE
+    )
+```
+
+The per-thread copies from section 4.1 fail the second and third tests: one thread each, no
+overlap. These thresholds are starting values; M1 sets them from the benchmark and they are
+written into the report so a reader can see what was applied.
+
+**The cost figure.** `est_ticks = sum(sampled cycles) × N`: an estimate of the time stamp ticks
+all threads spent inside `_Py_DecRefShared` on this object. `cpu_ticks` is the threads' total CPU
+time (from each thread's CPU clock) in the same units. The report calls `est_ticks / cpu_ticks`
+"at least X% of the threads' CPU time", because it leaves out the inline increments and the
+stalls the bouncing line causes in the caller. On the reproducer the hardware samples put 25% of
+cross-core fills in `_Py_DecRefShared` and 63% in its caller, so the true cost can be several
+times the lower bound. The real figure comes from `stinter try`.
+
+**Related objects.** If hot object B is referred to by hot object A (found with
+`gc.get_referents(A)` at report time) and both are touched at the same lines, B is listed under
+A instead of as its own finding: a partial's `func`, `args` and `keywords` are one finding,
+not four.
+
+### 4.4 From an address to an object a person recognises
+
+The rule: **never turn an address into a Python object unless Stinter holds a reference to it.**
+Addresses get reused once an object is freed.
+
+1. **Pin on first heat.** When an object passes `MIN_SAMPLES` with two or more threads, the
+   collector puts its address on the hot list (at most 256 entries). The next sampled call on
+   that object, which happens before the real decrement, so the object is certainly alive, adds
+   one shared reference with the same atomic add `Py_INCREF` uses and records the pointer as
+   pinned. Pinned objects stay alive until the report is written, then are released. Side
+   effect: up to 256 objects live a little longer than they would have. `--no-pin` turns it off.
+2. **Identity at report time** (at exit, or on Ctrl+C, with sampling stopped), for each pinned
+   object, inside the target interpreter:
+   - **Type**: `type(obj).__module__` and `__qualname__`.
+   - **A short look**: `reprlib.repr` with a 60-character limit, so `(1,)` or `{}` reads as itself
+     but no secret prints in full. `--no-repr` turns it off.
+   - **Who holds it**: the module globals that refer to it (every module in `sys.modules`,
+     checked with `is`), then class attributes, then, one level up, the attribute of another hot
+     object (`SHARED.args`). That gives "bound to the global `SHARED` in `partial_toy.py`".
+   - **Where it was created or bound**, cheapest first: for functions, classes and code objects,
+     their own definition line; for an object held by a module global, the line in that module's
+     code that stores the name (found by scanning the module's code objects for a
+     `STORE_NAME` or `STORE_GLOBAL` of that name and reading its line from `co_positions()`);
+     for objects handed to threads, the line of the `Thread(...)` or `executor.submit(...)` call
+     that passed them in (section 6.3); otherwise "created at: not recorded; rerun with
+     `--origins`".
+3. **`--origins`**: a second run with `tracemalloc` started at interpreter startup, one frame
+   deep, matching objects by type and holder to the first run's findings, then
+   `tracemalloc.get_object_traceback(obj)` for the creation line. A separate run, because
+   `tracemalloc` takes a lock on every allocation while it is on and would distort the
+   contention being measured.
+4. **The lines that touch it.** Each sample carries a code object and an instruction pointer.
+   Code objects are long-lived and use deferred reference counting; at report time they are
+   matched by `id()` against code objects found from the pinned objects, every function in
+   `sys.modules`, and `gc.get_objects()`, then the instruction offset becomes a line through
+   `co_positions()`. The caller address becomes a C function name with `dladdr` and the symbol
+   table, so the report can say "inside C: `partial_vectorcall`", which is how a person tells
+   their own code from the interpreter's.
+5. **Objects that died before pinning**: reported by type alone, with their lines, under "short-
+   lived objects", never as a finding with a name.
+
+### 4.5 The hardware cross-check (M5)
+
+On bare-metal Linux with IBS (AMD Zen 4 and later) or PEBS (Intel), `stinter verify` runs the
+program under `perf c2c record -a` while the tap runs with `--snapshot`, which also writes a heap
+map at exit: the address, size and type of every object `gc.get_objects()` returns plus every
+pinned object. `perf c2c report` gives the contended cache lines and the data addresses within
+them; each address is matched to the object whose memory contains it, and the offset says what
+was hit, from the free-threaded object header
+([object.h](https://github.com/python/cpython/blob/3.15/Include/object.h)):
+
+```c
+struct _object {                 // free-threaded build, 64-bit
+    uintptr_t ob_tid;            // offset  0: owning thread
+    uint16_t ob_flags;           // offset  8
+    PyMutex ob_mutex;            // offset 10: the per-object lock
+    uint8_t ob_gc_bits;          // offset 11
+    uint32_t ob_ref_local;       // offset 12: the owner's count
+    Py_ssize_t ob_ref_shared;    // offset 16: the shared count, the one that bounces
+    PyTypeObject *ob_type;       // offset 24
+};
+```
+
+A write at offset 16 is reference-count contention; at offset 10, lock contention; past the
+header, sharing of the object's own data, or false sharing with a neighbour. *Measured*: 3.15.2's
+`_Py_DecRefShared` begins `mov 0x10(%rdi),%rax`, a load from offset 16, which matches. The check:
+of the hardware's top 10 contended objects on each reproducer, at least 9 are among Stinter's
+findings.
+
+---
+
+## 5. Architecture
+
+Pattern: **a pipeline with a native producer and a Python consumer.** The part that runs inside
+every thread is native and does as little as possible; everything that needs judgment or Python
+objects runs once, at the end, in Python.
+
+```text
+ stinter run -- python3.15t app.py          (python3.15t -m stinter, in the target environment)
+        |
+        |  starts the program with the tap loaded first:
+        v  python3.15t -m stinter._boot app.py ...
+ +---------------------------------------------------------------------------+
+ | target process                                                            |
+ |                                                                           |
+ |  worker threads ---- Py_DECREF on a non-owned object                      |
+ |        |                    |                                            |
+ |        |              _Py_DecRefShared  (entry patched)                   |
+ |        |                    |  1 in N                                     |
+ |        |              stinter_sample ---> ring buffer (one per thread)    |
+ |        |                                         |                       |
+ |        |                         collector thread (Rust, no Python)       |
+ |        |                         per-object tables, hot list, pins        |
+ |        |                                         |                       |
+ |  at exit / Ctrl+C:  resolver (Python) <----------+                       |
+ |                     types, holders, lines, C callers, findings           |
+ +---------------------------------------------------------------------------+
+        |
+        v
+   report.json  -->  stinter report (text)      stinter try / curve (reruns)
+                                                stinter verify (perf c2c, M5)
+```
+
+```text
+stinter/
+  rust/tap/
+    patch/        find, decode, relocate, write the jump (x86_64.rs, aarch64.rs)
+    hook.rs       the fast path and stinter_sample
+    ring.rs       per-thread ring buffers
+    collector.rs  draining, per-object tables, windows, the hot list
+    offsets.rs    reading _Py_DebugOffsets from the running interpreter
+    calibrate.rs  the uncontended cost
+    lib.rs        the PyO3 module: start(), stop(), snapshot()
+  python/stinter/
+    __main__.py   the command line
+    _boot.py      loads the tap, records thread hand-offs, runs the program with runpy
+    resolve.py    pinned pointers to objects, holders, creation sites, lines
+    findings.py   thresholds, grouping, the cost figure
+    fixes.py      the fix catalogue (section 6.4)
+    report.py     text and JSON
+    curve.py      running a command at 1, 2, 4, 8, 16 threads
+    try_.py       the immortal experiment
+    verify.py     perf c2c and the heap map (M5)
+  bench/          reproducers, controls, library hunts, results
+  tests/
+```
+
+**Dependency rule:** the Rust tap knows nothing about reports; the Python side never runs on the
+hot path. `_boot.py` is the only module that imports the tap.
+
+**One run, end to end.** `stinter run` checks the interpreter, then runs
+`python3.15t -m stinter._boot app.py args`. `_boot` loads the tap, which calibrates, patches
+`_Py_DecRefShared` and starts the collector; wraps `threading.Thread.start` and
+`concurrent.futures.Executor.submit` to record hand-offs; and runs the program as `__main__`
+with `runpy`. Worker threads sample as they go. At exit (`atexit`, or a `SIGINT` handler that
+stops sampling first), the tap stops sampling, drains the rings, and hands the tables to
+`resolve.py`, which writes `stinter-<pid>.json` and prints the text report.
+
+---
+
+## 6. Core systems
+
+### 6.1 Command line
+
+```text
+python3.15t -m stinter run [--rate 64] [--out FILE] [--no-pin] [--no-repr] [--origins]
+                           [--min-share 0.01] -- <command…>
+python3.15t -m stinter report FILE.json [--all] [--json]
+python3.15t -m stinter try --immortal MODULE:NAME[.ATTR…] [--threads 1,2,4,8,16]
+                           [--repeat 5] [--rate REGEX] -- <command with {threads}>
+python3.15t -m stinter curve [--threads 1,2,4,8,16] [--repeat 5] [--rate REGEX]
+                             -- <command with {threads}>
+python3.15t -m stinter verify -- <command…>          (M5: bare-metal Linux, root)
+python3.15t -m stinter doctor                        interpreter, build, patchability, counters
+```
+
+`<command…>` must start the same interpreter (`python3.15t …`, or a script whose shebang is
+it); `stinter run` refuses a different one, since the tap can only load into the interpreter it
+was built for.
+
+**Measuring throughput (`curve`, `try`).** `{threads}` in the command is replaced by each count.
+By default the program is assumed to do a fixed amount of work, and speedup is time at 1 thread
+over time at N. With `--rate REGEX`, Stinter takes the number the regex captures from the
+program's last matching output line (for example `calls/s=([\d.]+)M`) and reports that instead.
+Each point is the median of `--repeat` runs (default 5), after one discarded warm-up run.
+
+### 6.2 The report
+
+Text, printed at the end of `run` and by `report`. The exact wording for one finding
+(the numbers are illustrative, shaped like the reproducer's):
+
+```text
+Stinter 0.1 · python 3.15.2 free-threaded · 16 threads · 12.4 s · 1 in 64 shared decrements sampled
+
+Finding 1 of 1: reference-count contention
+  Object      functools.partial  functools.partial(<function f>, 1)
+  Held by     the global SHARED in partial_toy.py, set at line 19
+  Shared by   16 threads, two or more of them at once in 99% of 10 ms windows
+  Cost        at least 25% of the threads' CPU time goes to dropping references to it
+              (412 ticks per drop; 21 when uncontended on this machine)
+  Touched at  partial_toy.py:30   fn(2)   16 threads   100% of samples   inside C: partial_vectorcall
+  Also hot    its .func (function f), .args (tuple (1,)), .keywords (dict {}): same lines
+
+  Why   Every call takes and drops references to this object and its fields from threads
+        that don't own them, so all 16 cores write the same counters.
+  Fix   Give each thread its own: build functools.partial(f, 1) inside the thread
+        function, or pass a fresh one to each thread.
+  Or    Keep one, and hand each thread a ft_utils.local.LocalWrapper(SHARED).
+  Note  The references are taken inside CPython (partial_vectorcall), not by your code.
+        If a copy per thread isn't possible, this is worth reporting to CPython.
+  Test  python3.15t -m stinter try --immortal partial_toy:SHARED -- python3.15t partial_toy.py shared 2 {threads}
+
+Nothing else passed the thresholds. 3 shared but uncontended objects and 2 short-lived
+objects are listed with --all. Samples dropped: 0. Thresholds: 200 samples, 2 threads,
+20% overlap, 3.0x uncontended cost, 1% of CPU time.
+```
+
+When nothing passes: "No reference-count contention found. If the program still doesn't scale,
+look at lock waits (samply shows time in `_PyMutex_LockTimed` and `_PyCriticalSection_BeginSlow`)
+and at work that isn't parallel." A tool that says "nothing here" plainly is as useful as one
+that finds something.
+
+**The JSON** (`stinter.report/1`) holds the run facts, the calibration, the thresholds, and per
+object: address, type, repr, holders, origin, threads, samples, overlap, cycles, cost share,
+lines (file, line, function, C caller, threads, share), related objects, fix ids, and the
+`try` command. It is versioned; fields are only added within `/1`.
+
+### 6.3 Thread hand-offs
+
+`_boot` wraps `threading.Thread.start` and `concurrent.futures.Executor.submit` (and so
+`ThreadPoolExecutor.map`). Each call records the `id()` of every argument, and of the items of
+any list, tuple or dict argument one level deep, against the caller's file and line. Wrapping
+is in Python, at thread start only: rare, cheap, and off the hot path. In the report it becomes
+"Handed to threads at nn.py:41 (`threading.Thread(target=find_closest_worker, args=(points, …))`)",
+which is the "line that shares it" for objects passed in rather than held in a global.
+
+### 6.4 The fix catalogue
+
+The report chooses fixes from the object's kind and how it is held. Each fix states when it
+applies; none is offered where it can't work.
+
+| Situation | Fix offered | Source |
+|---|---|---|
+| A read-only object of any kind, passed to or reached by each thread (lists, dicts, tuples, partials, instances) | **A copy per thread**: create it inside the thread function, slice it (`points[start:end]`), or `copy.copy` it once per thread. | Forum thread: Pitrou and Benjamin's advice, and the per-thread copy that scaled 8.8x in section 4.1 |
+| The object must stay shared, or is mutable shared state | **A thread-local handle**: `ft_utils.local.LocalWrapper(obj)` or `cereggii.ThreadHandle(obj)`, created once per thread. The wrapped object's count changes only when the handle is made or destroyed. | [ft_utils local API](https://facebookincubator.github.io/ft_utils/local_api.html), [cereggii](https://github.com/dpdani/cereggii) |
+| A `str` built at run time and used as a shared key or attribute name | **`sys.intern()`**: in the free-threaded build interned strings are immortal. | [Free-threading howto, 3.14](https://docs.python.org/3.14/howto/free-threading-python.html) |
+| An object created in a C extension (type, capsule, singleton, cache) | **Make it immortal at creation**: `PyUnstable_SetImmortal(obj)` (3.15; the object must be uniquely referenced at the call, so right after creation; on 3.14 through pythoncapi-compat, as NumPy does). | [C API, 3.15](https://docs.python.org/3.15/c-api/object.html), [Quansight](https://labs.quansight.org/blog/scaling-numpy-on-free-threaded-python) |
+| A garbage-collected object created in a C extension and reached from many threads | **Deferred reference counting**: `PyUnstable_Object_EnableDeferredRefcount(obj)` (3.14), soon after creation, for example in `tp_new`. | [C API, 3.15](https://docs.python.org/3.15/c-api/object.html) |
+| References taken and dropped by C code on every call (the "inside C" line names a C function) | **Use a borrowed reference in the hot path**, if that function is yours; if it is CPython's, report it upstream with the Stinter output. | CPython issue 159157 |
+| A function, class, module or code object | Rarely a finding: CPython already uses deferred reference counting for these, so references from Python frames are not counted. If one shows up, the "inside C" line says which C code took the references; treat as the row above. | [Free-threading howto, 3.15](https://docs.python.org/3.15/howto/free-threading-python.html) |
+
+**No fix is offered from Python code to make an object immortal.** It can only be done through
+CPython's internals, it leaks the object, and it is what `try` uses for an experiment, nothing
+more. modern-di issue 435 closed for exactly this reason. The report says so if asked.
+
+### 6.5 The immortal experiment (`try`)
+
+```text
+python3.15t -m stinter try --immortal partial_toy:SHARED -- python3.15t partial_toy.py shared 2 {threads}
+```
+
+1. Runs the command at each thread count, as `curve` does: the *before* curve.
+2. Runs it again with `_boot` told to immortalize `partial_toy:SHARED` and, by default, the
+   objects listed under it as "also hot" (`--only` limits it to the named object). The moment is
+   the first `Thread.start` or `submit`: by then module globals exist and no worker has touched
+   them. The target name is resolved from `sys.modules`, then attribute by attribute.
+3. Immortalizes each with CPython's internal `_Py_SetImmortal`, found with `dlsym` (exported in
+   3.14.10 and 3.15.2, *measured*). `PyUnstable_SetImmortal` can't be used: it refuses an object
+   that isn't uniquely referenced, and a global never is.
+4. Prints both curves and the ratio at each count.
+
+```text
+threads   before          SHARED immortal   gain
+      1   17.3M calls/s   23.1M calls/s     1.3x
+      2    8.0M           43.7M             5.5x
+      4    5.4M           76.3M            14.2x
+      8    3.0M          133.8M            44.0x
+     16    3.0M          182.7M            61.3x
+Experiment only: the object is never freed. The fixes listed in the report get the same effect safely.
+```
+
+(The numbers are my *measured* runs from section 4.1.) For objects not reachable from a module,
+such as a list created per request and handed to threads, `try` says it can't target the object
+and suggests testing the per-thread-copy fix directly with `curve`.
+
+### 6.6 Supported internals and how they are found
+
+| What | How it is found | Checked against |
+|---|---|---|
+| `_Py_DecRefShared` | `dlsym(RTLD_DEFAULT)`; exported | 3.14.10, 3.15.2 |
+| `_Py_SetImmortal` | `dlsym`; exported, internal | 3.14.10, 3.15.2 |
+| `PyThreadState_GetUnchecked` | public C API since 3.13 | 3.14.10, 3.15.2 |
+| Frame layout: `current_frame`, `f_executable`, `instr_ptr` | `_PyRuntime.debug_offsets`, which starts with a cookie and version the tap checks | 3.15 header |
+| Object header: `ob_type` at 24, `ob_ref_shared` at 16 | the free-threaded `struct _object`; the tap asserts it against `id()` and `type()` at startup | 3.15 `object.h`; 3.15.2 disassembly |
+| `_Py_DecRefShared`'s first instructions | decoded at startup; patching refuses if they include anything the relocator doesn't handle (an indirect jump, a return), and `doctor` explains | 3.15.2: `mov`, `lea`, `cmp`, `setb`, `jb` to `.cold` |
+
+### 6.7 Safety inside someone else's program
+
+- **Refusal over risk.** If anything in 6.6 doesn't match, the tap doesn't patch, prints why, and
+  the program runs unprofiled.
+- **The patch is written with every other thread stopped.** The tap patches during `_boot`,
+  before the program's own code starts threads; `doctor` reports any thread already running
+  (from a `sitecustomize`, say) and the tap then refuses.
+- **Re-entrancy**: a thread-local "in sample" flag; nested calls take the fast path.
+- **Fork**: after `os.fork()` the child turns sampling off (a `pthread_atfork` handler) and
+  writes nothing.
+- **Thread exit**: a thread-local destructor flushes the ring and marks it free for reuse.
+- **Code pages are restored** to read-and-execute; the tap never leaves memory writable and
+  executable at once. On systems that forbid changing code pages (strict SELinux policies),
+  `doctor` says so.
+- **Nothing leaves the machine.** No telemetry. The report holds `repr` snippets of the
+  program's objects; `--no-repr` drops them.
+
+### 6.8 Testing
+
+- **Rust:** relocation tests that patch a copy of each supported interpreter's
+  `_Py_DecRefShared` bytes and compare the trampoline's behaviour with the original on a
+  simulated object; ring-buffer tests under many threads; the collector's window arithmetic.
+- **Python:** finding thresholds and grouping as table tests; resolution of holders, origins
+  and lines on small programs with known answers.
+- **End to end:** the benchmark (section 7) is the acceptance test. CI runs a 2-second version
+  of R1 and the controls on every push, on x86-64 and aarch64, with 3.14t and 3.15t.
+
+---
+
+## 7. The benchmark and the numbers
+
+### 7.1 Programs
+
+**Reproducers** (each has a known contended object, so they test G1):
+
+| Id | Program | Known contended object | Fix to apply |
+|---|---|---|---|
+| R1 | One shared `functools.partial` called in a loop (CPython [159157](https://github.com/python/cpython/issues/159157)), 3.15 | the partial, its `args`, `keywords`, `func` | a partial per thread over its own copy of `f` |
+| R2 | modern-di resolving one singleton from N threads ([435](https://github.com/modern-python/modern-di/issues/435)), pinned at the release current on 2026-08-30 | the singleton and the container's provider dict | resolve once per thread, or a `LocalWrapper` |
+| R3 | Nearest neighbour over 10 million 3-D points ([forum](https://discuss.python.org/t/slower-performance-with-disable-gil-on-threaded-nearest-neighbor-benchmark-10m-points/95365), [code](https://github.com/basileMarchand/benchmark_python3.14_nogil)), time measured with `perf_counter` | `points` and `query_point`, handed to every thread | slices and copies, as Oscar Benjamin suggested |
+| R4 | The `ftscalingbench` benchmarks that report "slower" on 3.15.2 at 16 threads | whatever Stinter finds; each finding is checked by the immortal experiment | per finding |
+
+**Controls** (the right answer is no finding, so they test G2): R1 with a partial per thread;
+a pure-computation loop over thread-local data; the `ftscalingbench` benchmarks that scale to at
+least 8x at 16 threads; and R1 under the GIL build, where `run` must refuse.
+
+**Libraries to hunt in.** These are candidates, not claims: each has free-threaded wheels for
+3.14 and 3.15 on PyPI (checked 2026-12-02), and each is normally used with one long-lived object
+shared by every request thread, which is the pattern that contends.
+
+| Library | Version checked | The shared object, and the benchmark |
+|---|---|---|
+| **pydantic-core** (through pydantic) | 2.50.5 | One model's validator, shared by every thread of a web server. Benchmark: validate 100,000 nested JSON payloads with one `TypeAdapter`, split across a thread pool. |
+| **msgspec** | 0.23.0 | One `msgspec.json.Decoder` for a message type, created once and reused for every message. Benchmark: decode 100,000 messages into `Struct` types across a thread pool. |
+| **Jinja2** (with MarkupSafe 3.0.4) | 3.1.6 | One `Environment` and compiled `Template`, shared by all request threads. Benchmark: render one page template 100,000 times across a thread pool. |
+
+### 7.2 Metric and targets
+
+- **The number:** operations per second at 1, 2, 4, 8 and 16 threads, before and after each fix,
+  as the median of 5 runs after a warm-up, on my Ryzen 9 8940HX under WSL2 (stated with every
+  chart, with the CPython version). Bare-metal figures are added in M5.
+- **Overhead target (G3):** with Stinter attached at the default rate, at most 5% fewer
+  operations per second at 16 threads on R1, R2 and R3 (M0 accepts 10%).
+- **False findings (G2):** zero on every control. On R1 to R3, the first finding is the known
+  object (3 of 3). Every finding on R4 must raise throughput by at least 10% when its object is
+  made immortal, or it counts as a false finding; target zero.
+- **Hardware agreement (M5):** at least 9 of the hardware's top 10 contended objects on each
+  reproducer are among Stinter's findings.
+- **Receipts (G6):** at least one fix found by Stinter merged upstream in one of the three
+  libraries or in CPython, with its before and after curves.
+
+---
+
+## 8. Milestones
+
+Each runs on its own and ends in a number. Counts are budgets; a milestone that grows gets
+split.
+
+- **M0: The first result (R1 and R2, end to end).** Six steps, with step 3 done by the tap,
+  since `perf c2c` doesn't work in WSL2:
+  1. Put R1 and R2 in `bench/`.
+  2. `stinter curve` runs each at 1, 2, 4, 8 and 16 threads: the before curves.
+  3. The tap: patch `_Py_DecRefShared` on Linux x86-64, sample 1 in 64 with object, type,
+     thread, frame and caller, drain to per-object tables.
+  4. Pinning and resolution: type, holder, the lines that touch it, the C caller.
+  5. The text report in section 6.2's wording.
+  6. `stinter try --immortal`, then apply the real fix, rerun the curves and publish both.
+  **Number:** R1 at 16 threads, before and after (0.17x and about 8.8x on my machine), with the
+  report naming `SHARED` first. **Test:** the report's first finding on R1 is the partial bound
+  to `SHARED`, with the line of the call in the worker loop and `partial_vectorcall`; on R2, the
+  singleton; the per-thread-copy
+  control has no finding; overhead at most 10%.
+- **M1: Contention, not sharing.** Calibration, windows, the five thresholds set from the
+  benchmark, the cost lower bound, the JSON report, drop counting, overhead under 5%.
+  **Number:** false findings on all controls (target 0) and overhead at 16 threads on R1 to R3.
+- **M2: Names and origins.** Holders through module globals and attributes, binding lines from
+  `co_positions()`, thread hand-offs (6.3), `--origins`, related-object grouping, the fix
+  catalogue. **Number:** on R3, the report names `points` and `query_point` with the line that
+  hands them to threads, and the suggested fix, applied, scales R3 to at least 4x at 8 threads.
+- **M3: The benchmark and the hunt.** R4 over all of `ftscalingbench`, the three libraries'
+  benchmarks, curves as SVG, a results page in the repository. Issues or pull requests to each
+  library where Stinter finds something. **Number:** findings per library, each with its
+  immortal-experiment gain; at least one upstream pull request.
+- **M4: aarch64 and the first release.** The aarch64 patcher, CI on `ubuntu-24.04-arm`, wheels for
+  3.14t and 3.15t on both architectures, `doctor`, `stinter 0.1` on PyPI. **Number:** R1 to R3
+  results identical in findings on x86-64 and aarch64.
+- **M5: Hardware ground truth.** `stinter verify` with `perf c2c` and the heap map, run on this
+  laptop booted into Linux from a USB drive (IBS on Zen 4). **Number:** agreement with the
+  hardware's top 10 on each reproducer (target 9 of 10), and bare-metal curves beside the WSL2
+  ones.
+- **M6: 3.16.** Pass the benchmark on 3.16's first beta (2027-05-04); keep 3.16 alphas in CI from
+  3.16.0a3. **Number:** the benchmark's results on 3.14, 3.15 and 3.16 side by side.
+
+After v1, in order: **M7** lock contention on objects' own mutexes (hook
+`_PyCriticalSection_BeginSlow` and `_PyMutex_LockTimed`, both exported in 3.14.10 and 3.15.2,
+*measured*; a mutex inside an object header is at offset 10, so the object is the mutex address
+minus 10); **M8** native Windows x86-64; **M9** attaching to a running process with eBPF.
+
+M0 to M2 already make a useful tool for one person; M3 is what makes it worth a stranger's
+time.
+
+---
+
+## 9. Risks and open questions
+
+- **CPython or Quansight ship their own detector.** Thomas Wouters said in June 2025 it was
+  "being looked at"; Quansight's July 2026 write-up still used samply. If CPython adds one, it
+  will likely land in `profiling.sampling` for 3.16 (feature freeze 2027-05-04). → Stinter's
+  value is in naming objects, the immortal experiment and the benchmark, all of which survive a
+  CPython counter. Before M0 starts, I search the CPython tracker and Discourse again. And once
+  M1 works, I propose upstream the thing that would make Stinter's patching unnecessary: a
+  supported way to sample `_Py_DecRefShared` calls (a callback like `PyRefTracer`, which today
+  reports only creation and destruction,
+  [C API](https://docs.python.org/3.15/c-api/profiling.html)). If CPython takes it, Stinter
+  becomes the report and the experiments on top. That is a fine outcome.
+- **Internals change between 3.15 and 3.16.** CPython issue
+  [153202](https://github.com/python/cpython/issues/153202) (Mark Shannon, opened 2026-07-06,
+  open) proposes smaller reference-count fields for this build, which would move the header
+  offsets. → Header offsets are asserted at startup, frame offsets come from the interpreter's
+  own debug table, and the hooked function is exported for extensions, so a change shows up as a
+  refusal from `doctor`, not a wrong answer. CI tracks 3.16 alphas from 3.16.0a3 (2026-12-15).
+- **Call sites that skip `_Py_DecRefShared`.** Link-time optimization or BOLT could inline the
+  function into some callers, which the hook would never see. In 3.15.2 the hook saw all three
+  objects of R1 at the expected rate (*measured* with the uprobe: about 1.27 million calls each in
+  2 seconds), but that is one program. → M1 compares Stinter's counts with the cross-core fill
+  counter on every reproducer, and `doctor` scans the binary for direct writes to offset 16
+  outside the function.
+- **Increments are invisible.** `Py_INCREF` on a shared object is an inline atomic add. → Counted
+  as the mirror of decrements, and the cost figure is stated as a lower bound; the real gain
+  comes from `try`.
+- **Patching machine code in someone's process.** A bug crashes their program. → Refusal over
+  risk (6.7), the trampoline tested against the real bytes of every supported build, and a
+  plain-language `doctor`. `--dry-run` loads and checks without patching.
+- **Pinning changes object lifetimes** for up to 256 objects. → Documented, `--no-pin`, and
+  pinned objects are released before the report returns.
+- **WSL2 numbers aren't bare-metal numbers.** Windows' hypervisor schedules WSL2's virtual
+  CPUs, so timings are noisier than on bare metal. → Every chart says where it was measured; M5 adds
+  bare-metal runs.
+- **Booting Linux on this laptop for M5.** The laptop's GPU already misbehaves around sleep. →
+  Boot from a USB drive, never install; M5 needs no GPU work.
+- **The audience is early.** Free-threaded Python became supported in 3.14; most programs still
+  run with the GIL. → The people who need it now are library maintainers adding free-threaded
+  wheels, exactly the three hunt targets. The receipts in M3 are the launch.
+- **Open:** whether `PyUnstable_SetImmortal` is relaxed to objects allocated by the calling
+  thread (CPython issue [150865](https://github.com/python/cpython/issues/150865), opened
+  2026-06-03, open). If it is, `try` could use a public API and the fix catalogue gains a row.
+- **Open:** whether the 5% overhead holds at 1 in 64 on aarch64, where reading the time counter
+  costs differently. M4 measures it.
+
+---
+
+## 10. References
+
+Read on 2026-12-02 unless a date says otherwise.
+
+**The evidence**
+
+- Forum thread, nearest-neighbour benchmark (June 2025):
+  <https://discuss.python.org/t/slower-performance-with-disable-gil-on-threaded-nearest-neighbor-benchmark-10m-points/95365>;
+  its code: <https://github.com/basileMarchand/benchmark_python3.14_nogil>
+- CPython issue 159157: <https://github.com/python/cpython/issues/159157>
+- modern-di issue 435: <https://github.com/modern-python/modern-di/issues/435>
+- Quansight, Scaling NumPy on Free-Threaded Python (2026-07-29):
+  <https://labs.quansight.org/blog/scaling-numpy-on-free-threaded-python>
+- CPython issues 153202 and 150865: <https://github.com/python/cpython/issues/153202>,
+  <https://github.com/python/cpython/issues/150865>
+
+**CPython**
+
+- Free-threading howto, 3.14 and 3.15: <https://docs.python.org/3.14/howto/free-threading-python.html>,
+  <https://docs.python.org/3.15/howto/free-threading-python.html>
+- Reference counting: <https://github.com/python/cpython/blob/3.15/Include/refcount.h>,
+  <https://github.com/python/cpython/blob/3.15/Objects/object.c>, object header:
+  <https://github.com/python/cpython/blob/3.15/Include/object.h>
+- Object C API (immortal, deferred, uniquely referenced): <https://docs.python.org/3.15/c-api/object.html>
+- Profiling and tracing C API (`PyRefTracer`): <https://docs.python.org/3.15/c-api/profiling.html>
+- Debug offsets: <https://github.com/python/cpython/blob/3.15/Include/internal/pycore_debug_offsets.h>,
+  PEP 768: <https://peps.python.org/768>
+- Statistics build: <https://github.com/python/cpython/blob/3.15/Include/cpython/pystats.h>
+- What's New in 3.15 (released 2026-10-09): <https://docs.python.org/3.15/whatsnew/3.15.html>;
+  3.16 schedule, PEP 826: <https://peps.python.org/pep-0826/>
+- `Tools/ftscalingbench`: <https://github.com/python/cpython/tree/main/Tools/ftscalingbench>
+- `profiling.sampling`: <https://docs.python.org/3.15/library/profiling.sampling.html>
+
+**Tools surveyed**
+
+- py-free-threading guide: <https://py-free-threading.github.io/>, profiling
+  <https://py-free-threading.github.io/profiling/>, debugging <https://py-free-threading.github.io/debugging/>
+- ft_utils: <https://facebookincubator.github.io/ft_utils/local_api.html>,
+  <https://facebookincubator.github.io/ft_utils/concurrency_api.html>
+- cereggii: <https://github.com/dpdani/cereggii>
+- perf c2c: <https://man7.org/linux/man-pages/man1/perf-c2c.1.html>; AMD IBS:
+  <https://man7.org/linux/man-pages/man1/perf-amd-ibs.1.html>,
+  <https://lore.kernel.org/lkml/20220525093938.4101-1-ravi.bangoria@amd.com/>
+- samply: <https://github.com/mstange/samply>
+- py-spy 0.4.4: <https://github.com/benfred/py-spy/releases/tag/v0.4.4>
+- Scalene: <https://github.com/plasma-umass/scalene/releases>
+- memray changelog: <https://bloomberg.github.io/memray/changelog.html>
+- Coz: <https://github.com/plasma-umass/coz>
+- VTune, Python code analysis (2026.1):
+  <https://www.intel.com/content/www/us/en/docs/vtune-profiler/user-guide/2026-1/python-code-analysis.html>
+- AMD uProf: <https://www.amd.com/en/developer/uprof.html>
+
+**Building blocks**
+
+- PyO3 0.30.1: <https://crates.io/crates/pyo3>; iced-x86 1.22.0: <https://crates.io/crates/iced-x86>;
+  object 0.41.0: <https://crates.io/crates/object>; frida-gum 0.17.2:
+  <https://crates.io/crates/frida-gum>; maturin 1.16.0: <https://pypi.org/project/maturin/>
+- Hunt targets: pydantic-core <https://pypi.org/project/pydantic-core/>, msgspec
+  <https://pypi.org/project/msgspec/>, Jinja2 <https://pypi.org/project/Jinja2/>, MarkupSafe
+  <https://pypi.org/project/MarkupSafe/>
+
+---
+
+## Words used here
+
+- **GIL (global interpreter lock):** the lock that let one thread at a time run Python code.
+  **Free-threaded build:** CPython built without it (`python3.14t`, `python3.15t`).
+- **Reference count:** the number of places that refer to an object; it is freed at zero.
+  **Owner thread:** the thread that created the object; it updates a private count. **Shared
+  count:** the second count every other thread updates with atomic instructions.
+- **Contention:** several threads writing the same memory at once, so each waits for the
+  others. **Sharing** without contention is harmless.
+- **Atomic instruction:** a read-modify-write the processor performs as one indivisible step
+  across cores. **Compare-and-swap:** an atomic "write this only if the value is still that".
+- **Cache line:** the 64-byte block cores move between their caches. **Bouncing:** a line moving
+  from core to core because each one writes it.
+- **Immortal object:** one whose count is never changed and which is never freed (`None`,
+  small integers, interned strings). **Deferred reference counting:** CPython skips counting
+  references from Python frames for some objects, and finds them at garbage collection instead.
+- **Uprobe:** a breakpoint the Linux kernel places in a program's code to run a probe; **eBPF**
+  is the in-kernel language such probes are written in; **bpftrace** runs them.
+- **IBS (AMD) and PEBS (Intel):** processor features that sample individual memory operations
+  with their data addresses. **HITM:** a load that found the line modified in another core's
+  cache. **`perf c2c`:** the Linux tool that reports those.
+- **Trampoline:** a small piece of generated code that holds the instructions displaced by a
+  patch and jumps back into the original function.
+- **Time stamp counter:** a per-core clock the processor increments at a fixed rate, read in a
+  few nanoseconds.
+- **Ring buffer:** a fixed-size circular array one thread writes and another reads, without
+  locks.
+- **Geometric sampling:** choosing the gap to the next sample at random, so samples never line up
+  with a loop.
+- **BOLT:** a tool that reorders a compiled program's code for speed; it splits functions into hot
+  and `.cold` parts.
+- **WSL2:** Windows' Linux virtual machine. **Bare metal:** Linux booted directly on the hardware.
