@@ -39,7 +39,7 @@ pub mod tap;
 #[pyo3::pymodule(name = "_tap")]
 mod tap_module {
     use pyo3::prelude::*;
-    use pyo3::types::{PyBytes, PyDict, PyList};
+    use pyo3::types::{PyAny, PyBytes, PyDict, PyList};
 
     use crate::symbols;
 
@@ -69,6 +69,36 @@ mod tap_module {
     #[pyfunction]
     fn function_at(address: usize) -> Option<String> {
         symbols::function_at(address)
+    }
+
+    /// The interpreter function `immortalize` calls: internal, but exported.
+    const IMMORTALIZER: &str = "_Py_SetImmortal";
+
+    /// Makes an object immortal: its reference count is never changed again and it is
+    /// never freed.
+    ///
+    /// Calls the interpreter's own `_Py_SetImmortal`, found by name. For the immortal
+    /// experiment only (DESIGN.md §6.5): call it while no other thread can reach the
+    /// object. Raises `RuntimeError` when the interpreter doesn't export the function;
+    /// the object is then left as it was.
+    #[pyfunction]
+    fn immortalize(object: &Bound<'_, PyAny>) -> PyResult<()> {
+        let address = symbols::symbol_address(IMMORTALIZER).ok_or_else(|| {
+            pyo3::exceptions::PyRuntimeError::new_err(format!(
+                "this interpreter doesn't export {IMMORTALIZER}"
+            ))
+        })?;
+        // SAFETY: the address is the interpreter's `_Py_SetImmortal`, a C function that
+        // takes one object pointer and returns nothing.
+        let set_immortal = unsafe {
+            std::mem::transmute::<usize, unsafe extern "C" fn(*mut pyo3::ffi::PyObject)>(address)
+        };
+        // SAFETY: `object` is a live object this thread holds a reference to, and this
+        // thread is attached to the interpreter, which is all the function asks. It
+        // rewrites the object's count fields in place; the caller keeps other threads
+        // off the object, as the function's doc comment says.
+        unsafe { set_immortal(object.as_ptr()) };
+        Ok(())
     }
 
     /// Checks that an object's shared reference count is where the tap adds to it.

@@ -169,6 +169,72 @@ def snapshot(limit: int = 256) -> Snapshot:
     return _tap.snapshot(limit)
 
 
+def immortalize(thing: object) -> None:
+    """Make an object immortal: its reference count never changes again, and it is never freed.
+
+    For the immortal experiment only (DESIGN.md §6.5). Call it while no other thread
+    can reach the object: the interpreter rewrites the object's count in place.
+
+    Args:
+        thing: The object.
+
+    Raises:
+        TapRefused: The interpreter doesn't export the function that does it. The
+            object is left as it was.
+    """
+    try:
+        _tap.immortalize(thing)
+    except RuntimeError as reason:
+        message = str(reason)
+        raise TapRefused(message[:1].upper() + message[1:] + ".") from None
+
+
+def before_first_thread(action: Callable[[], None]) -> None:
+    """Have something done once, just before the program starts its first thread.
+
+    By then the program's module globals exist and no worker has touched them. Only
+    `threading.Thread.start` is wrapped: a thread pool starts its workers through it
+    too. The wrapper takes itself off again the first time it runs, so later thread
+    starts cost nothing extra.
+
+    Args:
+        action: What to do. It runs on the thread that starts the first thread.
+    """
+    original = threading.Thread.start
+    waiting = threading.Lock()
+
+    def start(thread: threading.Thread) -> None:
+        with waiting:
+            if vars(threading.Thread)["start"] is start:
+                type.__setattr__(threading.Thread, "start", original)
+                action()
+        original(thread)
+
+    type.__setattr__(threading.Thread, "start", start)
+
+
+def starts_this_interpreter(
+    name: str | None,
+    executable: str,
+    *,
+    find: Callable[[str], str | None] = shutil.which,
+    real: Callable[[str], str] = os.path.realpath,
+) -> bool:
+    """Say whether a command word runs the interpreter that is running now.
+
+    Args:
+        name: The first word of a command, or None.
+        executable: This interpreter: ``sys.executable``.
+        find: Finds a program on ``PATH``, as `shutil.which` does.
+        real: Resolves symbolic links, as `os.path.realpath` does.
+
+    Returns:
+        True when `name` is found and is the same file as `executable`.
+    """
+    found = find(name) if name else None
+    return found is not None and real(found) == real(executable)
+
+
 def shebang_interpreter(path: str) -> str | None:
     """Read which interpreter a script's first line asks for.
 
@@ -226,8 +292,7 @@ def plan(
     """
 
     def is_this_interpreter(name: str | None) -> bool:
-        found = find(name) if name else None
-        return found is not None and real(found) == real(executable)
+        return starts_this_interpreter(name, executable, find=find, real=real)
 
     if not command:
         raise CommandRefused(

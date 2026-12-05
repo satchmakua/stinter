@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -180,3 +181,44 @@ def test_execute_runs_modules_packages_and_code(tmp_path: Path) -> None:
     result = execute("script", str(tmp_path / "missing.py"), cwd=tmp_path)
     assert "FileNotFoundError" in result.stderr
     assert result.stdout.splitlines()[-1].startswith("status 1 ")
+
+
+def test_starts_this_interpreter_follows_links() -> None:
+    def starts(name: str | None) -> bool:
+        return _boot.starts_this_interpreter(
+            name, "/venv/bin/python", find=FOUND.get, real=lambda path: REAL.get(path, path)
+        )
+
+    assert starts("python")
+    assert starts("python3.15t")
+    assert not starts("python3.12")
+    assert not starts("no-such-program")
+    assert not starts(None)
+
+
+def test_before_first_thread_acts_once_and_takes_itself_off() -> None:
+    original = threading.Thread.start
+    seen: list[int] = []
+    _boot.before_first_thread(lambda: seen.append(threading.active_count()))
+    try:
+        assert threading.Thread.start is not original
+        for _ in range(2):
+            worker = threading.Thread(target=len, args=((),))
+            worker.start()
+            worker.join()
+    finally:
+        still_wrapped = threading.Thread.start is not original
+        type.__setattr__(threading.Thread, "start", original)
+    assert not still_wrapped
+    # Once, and before the thread it was waiting for existed.
+    assert seen == [1]
+
+
+def test_immortalize_makes_an_object_immortal() -> None:
+    is_immortal = getattr(sys, "_is_immortal", None)
+    if is_immortal is None or _boot.probe(_boot.IMMORTALIZER).address is None:
+        pytest.skip("this interpreter can't say, or can't do it")
+    thing = ["kept for good"]
+    assert not is_immortal(thing)
+    _boot.immortalize(thing)
+    assert is_immortal(thing)

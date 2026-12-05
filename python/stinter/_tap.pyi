@@ -94,6 +94,20 @@ def function_at(address: int) -> str | None:
         The function's name, or None when no known function covers the address.
     """
 
+def immortalize(thing: object) -> None:
+    """Make an object immortal: its reference count never changes again and it is never freed.
+
+    Calls the interpreter's internal ``_Py_SetImmortal``. For the immortal experiment
+    only. Call it while no other thread can reach the object.
+
+    Args:
+        thing: The object.
+
+    Raises:
+        RuntimeError: The interpreter doesn't export ``_Py_SetImmortal``. The object is
+            left as it was.
+    """
+
 def start(rate: int = 64, pin: bool = True) -> None:
     """Start sampling calls to ``_Py_DecRefShared``, 1 in `rate`.
 
