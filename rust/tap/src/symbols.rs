@@ -79,6 +79,53 @@ fn bytes_left_in_page(address: usize) -> usize {
     page - address % page
 }
 
+/// Returns the size, in bytes, of the function that starts at `address`.
+///
+/// The size is the one the dynamic symbol table records, so it covers the function's
+/// own body and not any part the compiler moved elsewhere.
+///
+/// Returns `None` when no exported symbol starts exactly there, or its size isn't
+/// recorded.
+///
+/// # Examples
+///
+/// ```
+/// use stinter_tap::symbols::{symbol_address, symbol_size};
+///
+/// let malloc = symbol_address("malloc").unwrap();
+/// assert!(symbol_size(malloc).unwrap() > 0);
+/// assert!(symbol_size(malloc + 1).is_none());
+/// ```
+#[must_use]
+pub fn symbol_size(address: usize) -> Option<usize> {
+    /// glibc's `RTLD_DL_SYMENT`: ask `dladdr1` for the symbol table entry.
+    const SYMBOL_ENTRY: libc::c_int = 1;
+    let mut info = std::mem::MaybeUninit::<libc::Dl_info>::uninit();
+    let mut entry: *mut libc::c_void = std::ptr::null_mut();
+    // SAFETY: `info` and `entry` are valid for writes, and dladdr1 only looks the
+    // address up in the loader's tables; it never reads the address itself.
+    let found = unsafe {
+        libc::dladdr1(
+            address as *const libc::c_void,
+            info.as_mut_ptr(),
+            &raw mut entry,
+            SYMBOL_ENTRY,
+        )
+    };
+    if found == 0 || entry.is_null() {
+        return None;
+    }
+    // SAFETY: dladdr1 returned non-zero, so it filled `info`.
+    let info = unsafe { info.assume_init() };
+    if info.dli_saddr as usize != address {
+        return None;
+    }
+    // SAFETY: with RTLD_DL_SYMENT a non-null `entry` points at the matching entry of a
+    // loaded object's symbol table, which stays mapped while the object is loaded.
+    let size = unsafe { (*entry.cast::<libc::Elf64_Sym>()).st_size } as usize;
+    (size > 0).then_some(size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

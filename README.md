@@ -30,10 +30,12 @@ It needs no root, no hardware counters and no special Python build, so it works 
 CI and WSL2. Planned for Linux x86-64 and aarch64, CPython 3.14t and 3.15t, installed from PyPI
 into the free-threaded environment.
 
-**Status:** early, 2026-12-04. `stinter doctor` finds the interpreter functions the sampler will
-hook, the two reproducers are in [`bench/`](bench/), and `stinter curve` measures how a program
-scales. The sampler and the report above are not built yet; [ROADMAP.md](ROADMAP.md) has the
-order.
+**Status:** early, 2026-12-04. `stinter doctor` checks the interpreter, the two reproducers are
+in [`bench/`](bench/), and `stinter curve` measures how a program scales. The sampler works on
+Linux x86-64: it patches the interpreter, samples 1 call in 64 and counts them per object
+address, and on the reproducer for CPython issue 159157 its three hottest addresses are the
+shared partial's function, arguments and keywords. Turning addresses into names, and the report
+above, come next; [ROADMAP.md](ROADMAP.md) has the order.
 
 ---
 
@@ -70,7 +72,7 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
      Symbol       _Py_SetImmortal at 0xdf5880
                   starts 48 8b 47 18 f6 80 b9 00 00 00 40 75 24 8b 47 0c 83 f8 ff 74
 
-   Ready. Everything the tap hooks is here. This build only looks; the sampler isn't in it yet.
+   Ready. Everything the tap hooks is here.
    ```
 
    On an interpreter Stinter can't profile it says why, ends with `Not ready.` and exits 1.

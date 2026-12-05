@@ -13,8 +13,10 @@ from dataclasses import dataclass
 SUPPORTED_VERSIONS: tuple[tuple[int, int], ...] = ((3, 14), (3, 15))
 """The CPython minor versions whose internals the tap has been checked against."""
 
-SUPPORTED_MACHINES: tuple[str, ...] = ("x86_64", "aarch64")
-"""The processor architectures the tap can patch, as `platform.machine` names them."""
+SUPPORTED_MACHINES: tuple[str, ...] = ("x86_64",)
+"""The processor architectures the tap can patch, as `platform.machine` names them.
+
+aarch64 joins when its patcher is written; until then it is refused like any other."""
 
 GIL_REFUSAL = (
     "This interpreter is running with the GIL, so threads can't contend on reference "

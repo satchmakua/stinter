@@ -22,7 +22,6 @@ SUPPORTED = Interpreter(
     [
         SUPPORTED,
         replace(SUPPORTED, version=(3, 14), version_text="3.14.10"),
-        replace(SUPPORTED, machine="aarch64"),
     ],
 )
 def test_supported_interpreters_are_not_refused(interpreter: Interpreter) -> None:
@@ -51,6 +50,7 @@ def test_gil_wording_names_the_builds_to_use() -> None:
         (replace(SUPPORTED, version=(3, 16), version_text="3.16.0a3"), "3.16.0a3"),
         (replace(SUPPORTED, system="Windows", machine="AMD64"), "WSL2"),
         (replace(SUPPORTED, machine="riscv64"), "riscv64"),
+        (replace(SUPPORTED, machine="aarch64"), "aarch64"),
     ],
 )
 def test_other_refusals_say_what_is_wrong(interpreter: Interpreter, mentions: str) -> None:

@@ -367,7 +367,7 @@ original:                          (the displaced instructions, relocated)
    distribution), so the sampling never falls into step with a loop.
 
 ```rust
-/// One sampled call to `_Py_DecRefShared`. 48 bytes; written only by its own thread.
+/// One sampled call to `_Py_DecRefShared`. 56 bytes; written only by its own thread.
 #[repr(C)]
 pub struct Sample {
     pub obj: u64,     // the PyObject* being released
@@ -381,7 +381,7 @@ pub struct Sample {
 }
 ```
 
-Each thread gets a ring buffer of 65,536 records (3 MB), single producer, single consumer. A
+Each thread gets a ring buffer of 65,536 records (3.5 MiB), single producer, single consumer. A
 collector thread written in Rust, which never touches Python, drains every ring every 10 ms into
 per-object tables. A full ring drops samples and counts the drops; the report prints the drop
 count, which should be zero.
@@ -549,10 +549,11 @@ stinter/
   rust/tap/src/
     lib.rs        the PyO3 module stinter._tap: start(), stop(), snapshot()
     symbols.rs    finding exported interpreter functions, reading their first bytes
-    patch/        find, decode, relocate, write the jump (x86_64.rs, aarch64.rs)
-    hook.rs       the fast path and stinter_sample
+    patch/        decode and relocate (x86_64.rs, aarch64.rs), write the jump (install.rs)
+    hook.rs       the fast path and the sampled path
     ring.rs       per-thread ring buffers
-    collector.rs  draining, per-object tables, windows, the hot list
+    tap.rs        starting and stopping: checks, patch, the collector thread
+    collector.rs  per-object tables, windows, the hot list
     offsets.rs    reading _Py_DebugOffsets from the running interpreter
     calibrate.rs  the uncontended cost
   python/stinter/

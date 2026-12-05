@@ -63,10 +63,7 @@ def diagnose(interpreter: Interpreter, symbols: Sequence[Symbol]) -> Diagnosis:
         lines.append(f"Not ready. {reason}")
         return Diagnosis(tuple(lines), ready=False)
 
-    lines.append(
-        "Ready. Everything the tap hooks is here. This build only looks; the sampler "
-        "isn't in it yet."
-    )
+    lines.append("Ready. Everything the tap hooks is here.")
     return Diagnosis(tuple(lines), ready=True)
 
 

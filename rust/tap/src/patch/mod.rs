@@ -10,6 +10,8 @@
 use std::fmt;
 
 #[cfg(target_arch = "x86_64")]
+pub mod install;
+#[cfg(target_arch = "x86_64")]
 pub mod x86_64;
 
 /// Why a function's entry can't be patched.
@@ -43,6 +45,15 @@ pub enum Refusal {
     },
     /// The trampoline is too far from the function for a 32-bit jump or operand.
     OutOfReach,
+    /// The function isn't in memory mapped read-and-execute, so it isn't ordinary code.
+    NotCode,
+    /// No free page could be mapped within a 32-bit jump of the function.
+    NoRoomNearby,
+    /// The system refused to change the protection of the function's page.
+    Protect {
+        /// The `errno` from `mprotect`.
+        errno: i32,
+    },
 }
 
 impl fmt::Display for Refusal {
@@ -76,6 +87,17 @@ impl fmt::Display for Refusal {
                     "the trampoline is out of a 32-bit jump's reach of the function"
                 )
             }
+            Self::NotCode => {
+                write!(
+                    f,
+                    "the function isn't in memory that is read-and-execute and nothing else"
+                )
+            }
+            Self::NoRoomNearby => write!(f, "no free page within a 32-bit jump of the function"),
+            Self::Protect { errno } => write!(
+                f,
+                "the system won't let the function's page be changed (errno {errno}); a security                  policy may forbid it"
+            ),
         }
     }
 }
