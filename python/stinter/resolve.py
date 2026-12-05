@@ -123,8 +123,8 @@ class Resolved:
         type_name: Its type, such as ``functools.partial``.
         look: A short ``repr``, or None when looks are off.
         holders: The module globals that refer to it.
-        fields: The sampled objects it refers to. Not empty when the samples were of
-            its fields and not of the object itself.
+        fields: The sampled objects it refers to, by attribute name. Not empty when
+            the samples were of its fields and not of the object itself.
         lines: The source lines that dropped the references, most sampled first.
         samples: Sampled calls: on the object, or on its fields together.
         threads: Distinct threads sampled on it.
@@ -602,13 +602,18 @@ def resolve(
                 look=describe(thing),
                 holders=tuple(global_holders(thing, modules)),
                 fields=tuple(
-                    Field(
-                        attribute=attribute_of(thing, pinned[child]),
-                        type_name=type_name(type(pinned[child])),
-                        look=describe(pinned[child]),
-                        samples=rows[child]["samples"],
+                    sorted(
+                        (
+                            Field(
+                                attribute=attribute_of(thing, pinned[child]),
+                                type_name=type_name(type(pinned[child])),
+                                look=describe(pinned[child]),
+                                samples=rows[child]["samples"],
+                            )
+                            for child in children
+                        ),
+                        key=lambda field: (field.attribute is None, field.attribute or ""),
                     )
-                    for child in children
                 ),
                 lines=touched(
                     (site for row in counted for site in row["sites"]), codes, name_function
