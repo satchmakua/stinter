@@ -6,8 +6,18 @@ starts and stops the sampler. Running a whole program under the sampler is built
 top of this.
 """
 
+import importlib.util
+import io
+import os
+import shlex
+import shutil
+import sys
+import threading
+import traceback
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from types import CodeType, ModuleType
+from typing import TYPE_CHECKING, Literal
 
 from stinter import _tap
 
@@ -29,6 +39,25 @@ DEFAULT_RATE = 64
 
 class TapRefused(Exception):
     """The tap wouldn't start. The message says why; the program can still run, unprofiled."""
+
+
+class CommandRefused(Exception):
+    """The command given to `stinter run` can't be run inside this interpreter."""
+
+
+@dataclass(frozen=True, slots=True)
+class Program:
+    """A program to run inside this interpreter, the way the interpreter itself would.
+
+    Attributes:
+        kind: ``script`` for a file, ``module`` for ``-m``, ``code`` for ``-c``.
+        target: The script's path, the module's name, or the code.
+        arguments: The program's own arguments.
+    """
+
+    kind: Literal["script", "module", "code"]
+    target: str
+    arguments: tuple[str, ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,3 +167,207 @@ def snapshot(limit: int = 256) -> Snapshot:
         one back into an object (DESIGN.md §4.4).
     """
     return _tap.snapshot(limit)
+
+
+def shebang_interpreter(path: str) -> str | None:
+    """Read which interpreter a script's first line asks for.
+
+    Args:
+        path: The script.
+
+    Returns:
+        The interpreter named after ``#!``, looking past ``/usr/bin/env`` and its
+        options, or None when the file has no such line or can't be read.
+    """
+    try:
+        with open(path, "rb") as script:
+            first = script.readline(512)
+    except OSError:
+        return None
+    if not first.startswith(b"#!"):
+        return None
+    try:
+        words = shlex.split(first[2:].decode())
+    except UnicodeDecodeError, ValueError:
+        return None
+    if words and os.path.basename(words[0]) == "env":
+        words = [word for word in words[1:] if not word.startswith("-") and "=" not in word]
+    return words[0] if words else None
+
+
+def plan(
+    command: Sequence[str],
+    executable: str,
+    *,
+    find: Callable[[str], str | None] = shutil.which,
+    real: Callable[[str], str] = os.path.realpath,
+    shebang: Callable[[str], str | None] = shebang_interpreter,
+) -> Program:
+    """Work out what a command line would have this interpreter run.
+
+    `stinter run` profiles the program inside the interpreter that runs Stinter, so
+    the command has to be one that starts this interpreter: ``python program.py``,
+    ``python -m module``, ``python -c code``, a script whose first line names this
+    interpreter, or a ``.py`` file (DESIGN.md §6.1).
+
+    Args:
+        command: The command line after ``--``.
+        executable: This interpreter: ``sys.executable``.
+        find: Finds a program on ``PATH``, as `shutil.which` does.
+        real: Resolves symbolic links, as `os.path.realpath` does.
+        shebang: Reads the interpreter a script's first line names.
+
+    Returns:
+        The program to run.
+
+    Raises:
+        CommandRefused: The command starts something else, or asks for interpreter
+            options, which can't be applied to an interpreter that is already running.
+    """
+
+    def is_this_interpreter(name: str | None) -> bool:
+        found = find(name) if name else None
+        return found is not None and real(found) == real(executable)
+
+    if not command:
+        raise CommandRefused(
+            "Give the command to run after --, such as: python -m stinter run -- python program.py"
+        )
+    first, rest = command[0], list(command[1:])
+    if is_this_interpreter(first):
+        if not rest:
+            raise CommandRefused(
+                f"{first} alone would start a prompt. Give it a script, -m module or -c code."
+            )
+        if rest[0] in ("-m", "-c"):
+            if len(rest) < 2:
+                raise CommandRefused(f"{rest[0]} needs something to run after it.")
+            kind: Literal["module", "code"] = "module" if rest[0] == "-m" else "code"
+            return Program(kind, rest[1], tuple(rest[2:]))
+        if rest[0].startswith("-"):
+            raise CommandRefused(
+                f"The interpreter is already running, so its option {rest[0]} can't be applied "
+                "now. Give interpreter options to the interpreter that runs Stinter, before "
+                "-m stinter."
+            )
+        return Program("script", rest[0], tuple(rest[1:]))
+    path = find(first)
+    if path is not None and is_this_interpreter(shebang(path)):
+        return Program("script", path, tuple(rest))
+    if first.endswith(".py"):
+        return Program("script", first, tuple(rest))
+    what = "isn't a program I can find" if path is None else "starts something else"
+    raise CommandRefused(
+        f"Stinter profiles a program inside the interpreter that runs Stinter ({executable}), "
+        f"and {first} {what}. Start the command with that interpreter: python -m stinter run -- "
+        "python program.py"
+    )
+
+
+def _exit_status(stop: SystemExit) -> int:
+    """Turn a ``SystemExit`` into a process exit status, the way the interpreter does.
+
+    Args:
+        stop: The exception the program raised to exit.
+
+    Returns:
+        0 for no code, the code when it is an integer, and 1 after printing anything
+        else to standard error.
+    """
+    if stop.code is None:
+        return 0
+    if isinstance(stop.code, int):
+        return stop.code
+    print(stop.code, file=sys.stderr)
+    return 1
+
+
+def _prepare(program: Program, main: ModuleType) -> CodeType | None:
+    """Compile a program and set up ``__main__``, ``sys.argv`` and ``sys.path`` for it.
+
+    Args:
+        program: What to run.
+        main: The module the program will run in.
+
+    Returns:
+        The program's code, or None when the module to run doesn't exist; that is
+        said on standard error.
+    """
+    if program.kind == "script":
+        path = program.target
+        with io.open_code(path) as source:
+            code: CodeType = compile(source.read(), path, "exec", dont_inherit=True)
+        main.__file__ = path
+        directory = os.path.dirname(os.path.realpath(path))
+        # `python -m stinter` put the working directory first; a script run directly
+        # has its own directory there instead.
+        if sys.path and sys.path[0] in ("", os.getcwd()):
+            sys.path[0] = directory
+        else:
+            sys.path.insert(0, directory)
+        sys.argv = [path, *program.arguments]
+        return code
+    if program.kind == "code":
+        sys.argv = ["-c", *program.arguments]
+        return compile(program.target, "<string>", "exec", dont_inherit=True)
+    spec = importlib.util.find_spec(program.target)
+    if spec is not None and spec.submodule_search_locations is not None:
+        spec = importlib.util.find_spec(f"{program.target}.__main__")
+    get_code = getattr(spec.loader, "get_code", None) if spec is not None else None
+    found = get_code(spec.name) if spec is not None and get_code is not None else None
+    if spec is None or not isinstance(found, CodeType):
+        print(f"No module named {program.target} that can be run.", file=sys.stderr)
+        return None
+    main.__spec__ = spec
+    main.__package__ = spec.parent
+    main.__dict__["__loader__"] = spec.loader
+    if spec.origin is not None:
+        main.__file__ = spec.origin
+    sys.argv = [spec.origin or program.target, *program.arguments]
+    return found
+
+
+def execute(program: Program) -> tuple[int, ModuleType]:
+    """Run a program in this interpreter as its ``__main__`` and wait for its threads.
+
+    The program gets its own ``__main__`` module, its own ``sys.argv`` and the
+    ``sys.path[0]`` the interpreter would have given it. The module stays in
+    ``sys.modules`` afterwards, so the program's globals are still alive, and still
+    findable by name, when the report is written.
+
+    Args:
+        program: What to run.
+
+    Returns:
+        The exit status the program would have ended with (1 after an uncaught
+        exception, whose traceback is printed; 130 after Ctrl+C), and the program's
+        ``__main__`` module.
+    """
+    main = ModuleType("__main__")
+    main.__dict__["__builtins__"] = __builtins__
+    try:
+        code = _prepare(program, main)
+    except OSError, SyntaxError, ValueError, ImportError:
+        traceback.print_exc()
+        return 1, main
+    if code is None:
+        return 1, main
+
+    sys.modules["__main__"] = main
+    status = 0
+    try:
+        exec(code, main.__dict__)
+        # The interpreter waits for a program's threads before it exits; so does this.
+        for thread in threading.enumerate():
+            if thread is not threading.current_thread() and not thread.daemon:
+                thread.join()
+    except SystemExit as stop:
+        status = _exit_status(stop)
+    except KeyboardInterrupt:
+        status = 130
+    except BaseException:  # whatever the program raised: say so, and still report
+        traceback.print_exc()
+        status = 1
+    sys.stdout.flush()
+    sys.stderr.flush()
+    return status, main
