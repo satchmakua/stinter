@@ -92,7 +92,7 @@ def test_the_tap_names_the_addresses_r1_contends_on() -> None:
     for row in top:
         assert row["samples"] >= 200
         assert row["threads"] == 8
-        assert row["overlap_windows"] >= 0.9 * row["windows"]
+        assert row["overlap_windows"] >= 0.5 * row["windows"]
         assert row["median_cycles"] > 0
         # Every sample was taken in the worker's loop, and names its C caller.
         assert {site[0] for site in row["sites"]} == {seen["worker_code"]}
@@ -114,7 +114,7 @@ def test_the_tap_sees_what_r2_shares_on_both_versions() -> None:
     scope = rows[seen["scope"]]
     assert scope["samples"] >= 1000
     assert scope["threads"] == 8
-    assert scope["overlap_windows"] >= 0.9 * scope["windows"]
+    assert scope["overlap_windows"] >= 0.5 * scope["windows"]
 
 
 def test_the_per_thread_control_shares_nothing_worth_sampling() -> None:

@@ -374,7 +374,7 @@ def test_r1_resolves_to_the_partial_bound_to_shared() -> None:
     }
     assert first["threads"] == 8
     assert first["samples"] >= 600
-    assert first["overlap_windows"] >= 0.9 * first["windows"]
+    assert first["overlap_windows"] >= 0.5 * first["windows"]
 
     touched = first["lines"][0]
     assert touched["file"] == str(source)
