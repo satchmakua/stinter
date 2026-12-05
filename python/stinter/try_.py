@@ -306,7 +306,7 @@ def profile(program: _boot.Program, target: Target) -> Hot:
     modules = {**sys.modules, "__main__": main}
     thing = choose(target, (), modules)[0][1]
     resolution = resolve.resolve(snapshot, pinned, looks=False, modules=modules)
-    verdict = findings.judge(resolution.objects, resolution.unnamed)
+    verdict = findings.judge(resolution.objects, resolution.unnamed, findings.baseline(snapshot))
     found = next((each for each in verdict.findings if each.address == id(thing)), None)
     if found is None:
         return Hot(finding=False)

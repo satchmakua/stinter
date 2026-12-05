@@ -21,13 +21,19 @@ SHARED = Resolved(
     cycles=2_000_000,
     median_cycles=412,
 )
+# 5,000 samples of 400 ticks, 16 of them the timer's, at 1 in 64: 122.88 million ticks,
+# a quarter of the CPU time.
+BASELINE = findings.Baseline(uncontended=21, timer=16, cpu_ticks=491_520_000, rate=64)
 
 
 @pytest.mark.parametrize(
     ("found", "expected"),
     [
         (SHARED, True),
-        (replace(SHARED, samples=200, threads=2, windows=5, overlap_windows=1), True),
+        (
+            replace(SHARED, samples=200, threads=2, windows=5, overlap_windows=1, cycles=80_000),
+            True,
+        ),
         # Too few samples to trust.
         (replace(SHARED, samples=199), False),
         # One thread: its own object, however busy (the per-thread control).
@@ -35,30 +41,96 @@ SHARED = Resolved(
         # Many threads, but never two at once: shared, not fought over.
         (replace(SHARED, overlap_windows=19), False),
         (replace(SHARED, windows=0, overlap_windows=0), False),
+        # Every thread at once, but a drop costs what it costs alone: shared, not
+        # fought over. 41 ticks is under twice the uncontended 21; 42 is not.
+        (replace(SHARED, median_cycles=41), False),
+        (replace(SHARED, median_cycles=42), True),
+        # Fought over, but it adds up to under 1% of the CPU time.
+        (replace(SHARED, cycles=156_000), False),
+        (replace(SHARED, cycles=157_000), True),
     ],
 )
 def test_is_finding(found: Resolved, expected: bool) -> None:
-    assert findings.is_finding(found) is expected
+    assert findings.is_finding(found, BASELINE) is expected
 
 
 def test_thresholds_can_be_changed() -> None:
     strict = findings.Thresholds(min_samples=10_000)
-    assert not findings.is_finding(SHARED, strict)
-    assert findings.is_finding(SHARED, findings.Thresholds(min_overlap=0.99))
+    assert not findings.is_finding(SHARED, BASELINE, strict)
+    assert findings.is_finding(SHARED, BASELINE, findings.Thresholds(min_overlap=0.99))
+    assert not findings.is_finding(SHARED, BASELINE, findings.Thresholds(min_cost_ratio=20.0))
+    assert not findings.is_finding(SHARED, BASELINE, findings.Thresholds(min_share=0.26))
+    assert findings.is_finding(SHARED, BASELINE, findings.Thresholds(min_share=0.25))
+
+
+def test_the_cost_is_a_lower_bound_in_the_runs_own_units() -> None:
+    assert findings.cost_ratio(SHARED, BASELINE) == pytest.approx(412 / 21)
+    # The timer's 16 ticks come off each of the 5,000 samples before scaling by the rate.
+    assert findings.estimated_ticks(SHARED, BASELINE) == (2_000_000 - 5000 * 16) * 64
+    assert findings.share(SHARED, BASELINE) == pytest.approx(0.25)
+    # Samples cheaper than the timer itself never count as negative time.
+    assert findings.estimated_ticks(replace(SHARED, cycles=10), BASELINE) == 0
+    # With nothing to measure against, nothing is claimed.
+    blank = findings.Baseline(uncontended=0, timer=0, cpu_ticks=0.0, rate=0)
+    assert (findings.cost_ratio(SHARED, blank), findings.share(SHARED, blank)) == (0.0, 0.0)
+    assert not findings.is_finding(SHARED, blank)
+
+
+def test_the_baseline_comes_from_the_taps_snapshot() -> None:
+    snapshot = {
+        "rate": 64,
+        "uncontended_cycles": 24,
+        "timer_cycles": 18,
+        "cpu_seconds": 2.0,
+        "ticks_per_second": 2.5e9,
+    }
+    assert findings.baseline(snapshot) == findings.Baseline(  # type: ignore[arg-type]
+        uncontended=24, timer=18, cpu_ticks=5e9, rate=64
+    )
 
 
 def test_judge_orders_findings_by_time_not_by_count() -> None:
-    often_but_cheap = replace(SHARED, address=1, samples=90_000, cycles=1_000)
+    often_but_cheap = replace(SHARED, address=1, samples=90_000, cycles=9_000_000)
     rare_but_costly = replace(SHARED, address=2, samples=300, cycles=9_000_000)
     alone = replace(SHARED, address=3, threads=1)
-    brief = Unnamed(type_name="dict", lines=(), samples=400, threads=4)
-    noise = Unnamed(type_name="dict", lines=(), samples=3, threads=2)
-    lonely = Unnamed(type_name="dict", lines=(), samples=4000, threads=1)
+    brief = Unnamed(
+        type_name="dict",
+        lines=(),
+        samples=400,
+        threads=4,
+        windows=10,
+        overlap_windows=9,
+        cycles=160_000,
+        median_cycles=400,
+    )
+    noise = Unnamed(
+        type_name="dict",
+        lines=(),
+        samples=3,
+        threads=2,
+        windows=10,
+        overlap_windows=9,
+        cycles=160_000,
+        median_cycles=400,
+    )
+    lonely = Unnamed(
+        type_name="dict",
+        lines=(),
+        samples=4000,
+        threads=1,
+        windows=10,
+        overlap_windows=9,
+        cycles=160_000,
+        median_cycles=400,
+    )
 
-    verdict = findings.judge([often_but_cheap, alone, rare_but_costly], [noise, brief, lonely])
+    verdict = findings.judge(
+        [often_but_cheap, alone, rare_but_costly], [noise, brief, lonely], BASELINE
+    )
+    # The same sampled ticks, but 90,000 samples' worth of them were the timer's.
     assert verdict.findings == (rare_but_costly, often_but_cheap)
     assert verdict.uncontended == (alone,)
     assert verdict.short_lived == (brief,)
-    assert verdict.thresholds == findings.DEFAULT
+    assert (verdict.thresholds, verdict.baseline) == (findings.DEFAULT, BASELINE)
 
-    assert findings.judge([], []).findings == ()
+    assert findings.judge([], [], BASELINE).findings == ()

@@ -266,8 +266,26 @@ def test_resolve_treats_only_pinned_addresses_as_objects() -> None:
     resolution = resolve.resolve(snapshot, {}, name_function=lambda address: None, modules={})
     assert resolution.objects == ()
     assert resolution.unnamed == (
-        resolve.Unnamed(type_name="dict", lines=(), samples=500, threads=4),
-        resolve.Unnamed(type_name=None, lines=(), samples=300, threads=4),
+        resolve.Unnamed(
+            type_name="dict",
+            lines=(),
+            samples=500,
+            threads=4,
+            windows=10,
+            overlap_windows=10,
+            cycles=1000,
+            median_cycles=2,
+        ),
+        resolve.Unnamed(
+            type_name=None,
+            lines=(),
+            samples=300,
+            threads=4,
+            windows=10,
+            overlap_windows=10,
+            cycles=1000,
+            median_cycles=2,
+        ),
     )
 
 

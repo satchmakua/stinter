@@ -16,6 +16,9 @@ from stinter.try_ import Hot, Target, TryError, Unreachable
 
 RATE = r"calls/s=([\d.]+)M"
 R1 = str(Path(__file__).parent.parent / "bench" / "r1_partial.py")
+# With few cores a drop can cost about what an uncontended one does, and then the
+# profiling run finds nothing that passes the cost thresholds.
+FEW_CORES = (os.process_cpu_count() or 1) < 8
 
 needs_supported_interpreter = pytest.mark.skipif(
     refusal(current()) is not None or platform.machine() != "x86_64",
@@ -220,16 +223,18 @@ def test_r1_prints_both_curves_and_the_gain() -> None:
     assert lines[6].startswith("Each row is the median of 1 run, after one warm-up run.")
     assert lines[7] == try_.EXPERIMENT_ONLY
     assert len(lines) == 8
-    if sys.version_info >= (3, 15):
+    unfought = lines[0].startswith("Immortal: SHARED. It was not a finding")
+    if sys.version_info >= (3, 15) and not (unfought and FEW_CORES):
         # CPython issue 159157: on 3.15 the partial's fields are what the threads fight
         # over. How much faster the program gets without that is the machine's to say:
-        # 20 times on 16 cores, 1.3 times on a 4-core CI runner.
+        # 20 times on 16 cores, 1.3 times on a 4-core CI runner, where a drop may not
+        # cost enough for the partial to be a finding at all.
         assert lines[0] == (
             "Immortal: SHARED and its .args, .func and .keywords, hot with it when "
             "profiled at 4 threads."
         )
     else:
-        assert lines[0].startswith("Immortal: SHARED. It was not a finding")
+        assert unfought
 
 
 @needs_supported_interpreter

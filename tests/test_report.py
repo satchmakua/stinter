@@ -38,6 +38,8 @@ PARTIAL = Resolved(
     cycles=2_000_000,
     median_cycles=412,
 )
+# The timer's 16 ticks off each of 5,000 samples, at 1 in 64: a quarter of this CPU time.
+BASELINE = findings.Baseline(uncontended=21, timer=16, cpu_ticks=491_520_000, rate=64)
 
 ONE_FINDING = """\
 Stinter 0.1 · python 3.15.2 free-threaded · 16 threads · 12.4 s · 1 in 64 shared decrements sampled
@@ -46,7 +48,8 @@ Finding 1 of 1: reference-count contention
   Object      functools.partial  functools.partial(<function f>, 1)
   Held by     the global SHARED in partial_toy.py, set at line 19
   Shared by   16 threads, two or more of them at once in 99% of 10 ms windows
-  Cost        412 time stamp ticks per drop (median)
+  Cost        at least 25% of the threads' CPU time goes to dropping references to it
+              (412 ticks per drop; 21 when uncontended on this machine)
   Touched at  partial_toy.py:30   fn(2)   16 threads   100% of samples   inside C: partial_vectorcall
   Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines
 
@@ -60,7 +63,7 @@ Finding 1 of 1: reference-count contention
         worth reporting to CPython.
 
 Nothing else passed the thresholds. Samples dropped: 0. Thresholds: 200 samples, 2
-threads, 20% overlap."""
+threads, 20% overlap, 2.0x uncontended cost, 1% of CPU time."""
 
 NOTHING = """\
 Stinter 0.1 · python 3.15.2 free-threaded · 16 threads · 12.4 s · 1 in 64 shared decrements sampled
@@ -68,49 +71,76 @@ Stinter 0.1 · python 3.15.2 free-threaded · 16 threads · 12.4 s · 1 in 64 sh
 No reference-count contention found. If the program still doesn't scale, look at lock
 waits (samply shows time in `_PyMutex_LockTimed` and `_PyCriticalSection_BeginSlow`) and
 at work that isn't parallel. Samples dropped: 0. Thresholds: 200 samples, 2 threads, 20%
-overlap."""
+overlap, 2.0x uncontended cost, 1% of CPU time."""
 
 
 def test_one_finding_reads_as_the_design_has_it() -> None:
-    verdict = findings.judge([PARTIAL], [])
+    verdict = findings.judge([PARTIAL], [], BASELINE)
     assert report.render(FACTS, verdict) == ONE_FINDING
 
 
 def test_nothing_found_says_so_plainly() -> None:
-    assert report.render(FACTS, findings.judge([], [])) == NOTHING
+    assert report.render(FACTS, findings.judge([], [], BASELINE)) == NOTHING
     assert report.NOTHING_FOUND.startswith("No reference-count contention found. If the program")
 
 
 def test_the_closing_counts_what_is_not_shown() -> None:
     alone = replace(PARTIAL, address=2, threads=1)
-    brief = Unnamed(type_name="dict", lines=(), samples=400, threads=4)
-    verdict = findings.judge([PARTIAL, alone], [brief])
+    brief = Unnamed(
+        type_name="dict",
+        lines=(),
+        samples=400,
+        threads=4,
+        windows=10,
+        overlap_windows=9,
+        cycles=160_000,
+        median_cycles=400,
+    )
+    verdict = findings.judge([PARTIAL, alone], [brief], BASELINE)
     assert report.closing(verdict, dropped=1234) == (
         "Nothing else passed the thresholds. 1 shared but uncontended object and 1 short-lived\n"
         "object are not shown. Samples dropped: 1,234. Thresholds: 200 samples, 2 threads, 20%\n"
-        "overlap."
+        "overlap, 2.0x uncontended cost, 1% of CPU time."
     )
 
 
 def test_objects_that_were_never_pinned_are_not_called_nothing() -> None:
     line = replace(PARTIAL.lines[0], file="/work/server.py", line=41)
-    brief = Unnamed(type_name="dict", lines=(line,), samples=400, threads=4)
-    gone = Unnamed(type_name=None, lines=(), samples=300, threads=4)
-    text = report.closing(findings.judge([], [brief, gone]), dropped=0)
+    brief = Unnamed(
+        type_name="dict",
+        lines=(line,),
+        samples=400,
+        threads=4,
+        windows=10,
+        overlap_windows=9,
+        cycles=320_000,
+        median_cycles=400,
+    )
+    gone = Unnamed(
+        type_name=None,
+        lines=(),
+        samples=300,
+        threads=4,
+        windows=10,
+        overlap_windows=9,
+        cycles=160_000,
+        median_cycles=400,
+    )
+    text = report.closing(findings.judge([], [brief, gone], BASELINE), dropped=0)
     assert text.startswith(
         "No finding has a name: 2 objects passed the thresholds but couldn't be kept alive to"
     )
     assert "The busiest is a dict, touched at server.py:41." in text
     assert "No reference-count contention found" not in text
 
-    text = report.closing(findings.judge([], [gone]), dropped=0)
+    text = report.closing(findings.judge([], [gone], BASELINE), dropped=0)
     assert "1 object passed" in text
     assert "The busiest is a object of a type that is gone too." in text
 
 
 def test_two_findings_are_numbered_and_separated() -> None:
-    second = replace(PARTIAL, address=2, cycles=10, holders=(), fields=(), look=None)
-    text = report.render(FACTS, findings.judge([second, PARTIAL], []))
+    second = replace(PARTIAL, address=2, cycles=1_000_000, holders=(), fields=(), look=None)
+    text = report.render(FACTS, findings.judge([second, PARTIAL], [], BASELINE))
     assert "Finding 1 of 2: reference-count contention\n  Object      functools.partial  f" in text
     assert (
         "\n\nFinding 2 of 2: reference-count contention\n  Object      functools.partial\n" in text
@@ -191,7 +221,7 @@ def test_minor_lines_are_left_out_and_the_rest_capped() -> None:
     many = tuple(replace(base, line=number, samples=600) for number in range(1, 8))
     rare = replace(base, line=99, samples=10)
     found = replace(PARTIAL, lines=(*many, rare), samples=4210)
-    lines = report.finding(found, 1, 1)
+    lines = report.finding(found, 1, 1, BASELINE)
     listed = [line for line in lines if "partial_toy.py:" in line]
     assert len(listed) == report.MAX_LINES
     assert listed[0].startswith("  Touched at  partial_toy.py:1   ")
@@ -211,7 +241,7 @@ RAN = ("python3.15t", "partial_toy.py", "shared", "2", "16")
 
 def test_a_finding_held_by_a_global_ends_with_the_command_that_tests_it() -> None:
     facts = replace(FACTS, command=RAN, interpreter="python3.15t")
-    text = report.render(facts, findings.judge([PARTIAL], []))
+    text = report.render(facts, findings.judge([PARTIAL], [], BASELINE))
     lines = ONE_FINDING.splitlines()
     note_ends = lines.index("        worth reporting to CPython.")
     lines.insert(
@@ -267,4 +297,36 @@ def test_try_command(holder: Holder, command: tuple[str, ...], text: str) -> Non
 def test_no_try_command_without_a_global_or_a_command() -> None:
     assert report.try_command(replace(PARTIAL, holders=()), RAN, "python") is None
     assert report.try_command(PARTIAL, (), "python") is None
-    assert not any(line.startswith("  Test") for line in report.finding(PARTIAL, 1, 1))
+    assert not any(line.startswith("  Test") for line in report.finding(PARTIAL, 1, 1, BASELINE))
+
+
+@pytest.mark.parametrize(
+    ("part", "text"),
+    [
+        (0.25, "25%"),
+        (0.2599, "25%"),
+        (0.999, "99%"),
+        (0.1, "10%"),
+        (0.0999, "9.9%"),
+        (0.0149, "1.4%"),
+        (0.01, "1%"),
+        (0.0004, "0%"),
+    ],
+)
+def test_a_share_is_rounded_down_never_up(part: float, text: str) -> None:
+    assert report.at_least(part) == text
+
+
+def test_the_cost_lines_carry_the_runs_own_calibration() -> None:
+    slow = findings.Baseline(uncontended=1234, timer=16, cpu_ticks=9_000_000_000, rate=64)
+    assert report.cost(PARTIAL, slow) == [
+        "  Cost        at least 1.3% of the threads' CPU time goes to dropping references to it",
+        "              (412 ticks per drop; 1,234 when uncontended on this machine)",
+    ]
+
+
+def test_the_thresholds_sentence_says_what_was_applied() -> None:
+    loose = findings.Thresholds(min_samples=1, min_cost_ratio=2.5, min_share=0.005)
+    assert report.thresholds_text(loose) == (
+        "Thresholds: 1 sample, 2 threads, 20% overlap, 2.5x uncontended cost, 0.5% of CPU time."
+    )

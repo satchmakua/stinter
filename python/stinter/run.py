@@ -28,6 +28,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="sample 1 shared decrement in N (default: %(default)s)",
     )
     parser.add_argument(
+        "--min-share",
+        type=float,
+        default=findings.MIN_SHARE,
+        metavar="SHARE",
+        help="report an object only when dropping references to it took at least this "
+        "share of the threads' CPU time (default: %(default)s)",
+    )
+    parser.add_argument(
         "--no-pin",
         action="store_true",
         help="don't keep sampled objects alive; they are then reported by type only",
@@ -49,7 +57,8 @@ def run(arguments: argparse.Namespace) -> int:
     """Run a program under the sampler and print the report.
 
     Args:
-        arguments: The parsed command line: `rate`, `no_pin`, `no_repr`, `program`.
+        arguments: The parsed command line: `rate`, `min_share`, `no_pin`, `no_repr`,
+            `program`.
 
     Returns:
         The program's own exit status; 2 when the command can't be run inside this
@@ -93,7 +102,12 @@ def run(arguments: argparse.Namespace) -> int:
     snapshot = _boot.snapshot()
     modules = {**sys.modules, "__main__": main}
     resolution = resolve.resolve(snapshot, pinned, looks=not arguments.no_repr, modules=modules)
-    verdict = findings.judge(resolution.objects, resolution.unnamed)
+    verdict = findings.judge(
+        resolution.objects,
+        resolution.unnamed,
+        findings.baseline(snapshot),
+        findings.Thresholds(min_share=arguments.min_share),
+    )
     facts = report.RunFacts(
         version=__version__,
         python=interpreter.version_text,

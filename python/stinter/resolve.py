@@ -158,12 +158,20 @@ class Unnamed:
         lines: The source lines that dropped the references.
         samples: Sampled calls on the address.
         threads: Distinct threads sampled on it.
+        windows: The windows it was sampled in.
+        overlap_windows: Of those, the windows with two or more threads on it.
+        cycles: The sum of the sampled calls' time stamp ticks.
+        median_cycles: The median ticks of one sampled call.
     """
 
     type_name: str | None
     lines: tuple[Line, ...]
     samples: int
     threads: int
+    windows: int
+    overlap_windows: int
+    cycles: int
+    median_cycles: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -569,6 +577,10 @@ def resolve(
                 lines=touched(row["sites"], codes, name_function),
                 samples=row["samples"],
                 threads=row["threads"],
+                windows=row["windows"],
+                overlap_windows=row["overlap_windows"],
+                cycles=row["cycles"],
+                median_cycles=row["median_cycles"],
             )
         )
 

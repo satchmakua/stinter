@@ -4,13 +4,14 @@ The wording is part of the design, and tests pin it. This module only turns valu
 into text: it looks nothing up and measures nothing.
 """
 
+import math
 import shlex
 import textwrap
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import PurePath
 
-from stinter.findings import Thresholds, Verdict, overlap
+from stinter.findings import Baseline, Thresholds, Verdict, overlap, share
 from stinter.fixes import advise, bytecode_operation
 from stinter.resolve import Field, Holder, Line, Resolved
 
@@ -219,13 +220,50 @@ def try_command(found: Resolved, command: Sequence[str], interpreter: str) -> st
     return text
 
 
-def finding(found: Resolved, number: int, of: int, test: str | None = None) -> list[str]:
+def at_least(part: float) -> str:
+    """Write a share as a percentage that never claims more than was measured.
+
+    Args:
+        part: The share, from 0 to 1.
+
+    Returns:
+        The share rounded down: to a whole percent from 10% up, to a tenth below.
+    """
+    percent = part * 100
+    if percent >= 10:
+        return f"{math.floor(percent)}%"
+    return f"{math.floor(percent * 10) / 10:g}%"
+
+
+def cost(found: Resolved, baseline: Baseline) -> list[str]:
+    """Write a finding's Cost lines.
+
+    Args:
+        found: The finding.
+        baseline: What its cost is measured against.
+
+    Returns:
+        The share of the threads' CPU time, a lower bound, then the ticks one drop
+        took beside what one takes uncontended.
+    """
+    return [
+        f"  Cost        at least {at_least(share(found, baseline))} of the threads' CPU time "
+        "goes to dropping references to it",
+        f"              ({found.median_cycles:,} ticks per drop; {baseline.uncontended:,} when "
+        "uncontended on this machine)",
+    ]
+
+
+def finding(
+    found: Resolved, number: int, of: int, baseline: Baseline, test: str | None = None
+) -> list[str]:
     """Write one finding.
 
     Args:
         found: The finding.
         number: Its place in the report, from 1.
         of: How many findings the report has.
+        baseline: What its cost is measured against.
         test: The command that measures what fixing it is worth, from `try_command`.
 
     Returns:
@@ -238,7 +276,7 @@ def finding(found: Resolved, number: int, of: int, test: str | None = None) -> l
         f"  Held by     {held_by(found.holders)}",
         f"  Shared by   {plural(found.threads, 'thread')}, two or more of them at once in "
         f"{overlap(found):.0%} of 10 ms windows",
-        f"  Cost        {found.median_cycles:,} time stamp ticks per drop (median)",
+        *cost(found, baseline),
     ]
     shown = [
         line
@@ -275,7 +313,9 @@ def thresholds_text(thresholds: Thresholds) -> str:
     """
     return (
         f"Thresholds: {plural(thresholds.min_samples, 'sample')}, "
-        f"{plural(thresholds.min_threads, 'thread')}, {thresholds.min_overlap:.0%} overlap."
+        f"{plural(thresholds.min_threads, 'thread')}, {thresholds.min_overlap:.0%} overlap, "
+        f"{thresholds.min_cost_ratio:.1f}x uncontended cost, "
+        f"{thresholds.min_share * 100:g}% of CPU time."
     )
 
 
@@ -332,7 +372,7 @@ def render(facts: RunFacts, verdict: Verdict) -> str:
     lines = [header(facts), ""]
     for number, found in enumerate(verdict.findings, 1):
         test = try_command(found, facts.command, facts.interpreter)
-        lines.extend(finding(found, number, len(verdict.findings), test))
+        lines.extend(finding(found, number, len(verdict.findings), verdict.baseline, test))
         lines.append("")
     lines.append(closing(verdict, facts.dropped))
     return "\n".join(lines)

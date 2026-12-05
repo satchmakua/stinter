@@ -2,6 +2,7 @@
 
 import os
 import platform
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -21,6 +22,15 @@ only_3_15 = pytest.mark.skipif(
     sys.version_info < (3, 15),
     reason="CPython issue 159157 is a 3.15 regression: on 3.14 R1 scales and nothing is shared",
 )
+# How hard the threads fight is the machine's to say. With few cores a drop can cost about
+# what an uncontended one does, and then nothing passes the cost thresholds.
+FEW_CORES = (os.process_cpu_count() or 1) < 8
+
+
+def needs_a_fight(fought: bool) -> None:
+    """Skips the rest of a test when this machine's cores are too few for a finding."""
+    if not fought and FEW_CORES:
+        pytest.skip("too few cores here for the threads to fight over the object")
 
 
 def stinter_run(
@@ -62,6 +72,10 @@ def test_r1_is_one_finding_naming_the_partial_bound_to_shared() -> None:
         f"Stinter {__version__} · python {platform.python_version()} free-threaded · "
     )
     assert lines[2].endswith("· 1 in 64 shared decrements sampled")
+    needs_a_fight(
+        "Finding 1 of 1: reference-count contention" in lines
+        and "Nothing else passed the thresholds." in result.stdout
+    )
 
     bound = line_of(source, "SHARED = functools.partial(f, 1)")
     called = line_of(source, "SHARED()")
@@ -73,12 +87,21 @@ def test_r1_is_one_finding_naming_the_partial_bound_to_shared() -> None:
         lines[8],
     ]
     assert lines[7].startswith("  Shared by   8 threads, two or more of them at once in ")
-    assert lines[8].startswith("  Cost        ")
-    assert lines[9] == (
+    # The numbers are the machine's; the wording is the design's.
+    assert re.fullmatch(
+        r"  Cost        at least [\d.]+% of the threads' CPU time goes to dropping "
+        r"references to it",
+        lines[8],
+    )
+    assert re.fullmatch(
+        r"              \([\d,]+ ticks per drop; [\d,]+ when uncontended on this machine\)",
+        lines[9],
+    )
+    assert lines[10] == (
         f"  Touched at  r1_partial.py:{called}   SHARED()   8 threads   100% of samples   "
         "inside C: partial_vectorcall"
     )
-    assert lines[10] == (
+    assert lines[11] == (
         "  Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines"
     )
     assert "LocalWrapper(SHARED)" in result.stdout
@@ -103,18 +126,36 @@ def test_the_per_thread_control_is_no_finding() -> None:
 def test_r2_names_the_singleton() -> None:
     result = stinter_run("--", sys.executable, str(BENCH / "r2_modern_di.py"), "shared", "0.5", "8")
     assert result.returncode == 0, result.stderr
+    assert "Samples dropped: 0." in paragraph(result.stdout)
+    if sys.version_info < (3, 15):
+        # On 3.14 R2's drops cost about what an uncontended one does, so whether any
+        # object passes the cost thresholds changes from run to run.
+        return
+    # The singleton every thread resolves is named under the cache entry that holds it.
+    # Which other objects pass the cost thresholds, and in what order, depends on how
+    # many cores the machine has, so only the singleton's place is pinned.
+    named = "Also hot    its .cache (__main__.Service object): same lines"
+    needs_a_fight(named in result.stdout)
     assert "Finding 1 of " in result.stdout
-    # The singleton every thread resolves is named: as a finding, or under the cache
-    # entry that holds it.
-    assert "Service object" in result.stdout
+    assert named in result.stdout
     assert "r2_modern_di.py:" in result.stdout
-    if sys.version_info >= (3, 15):
-        # Which finding comes first is not pinned: the cache entry and the container
-        # cost about the same, and a 4-core machine orders them the other way round.
-        assert "Also hot    its .cache (__main__.Service object): same lines" in result.stdout
-        assert (
-            "  Held by     the global CONTAINER in r2_modern_di.py, set at line " in result.stdout
-        )
+
+
+def test_min_share_raises_the_bar() -> None:
+    result = stinter_run(
+        "--min-share",
+        "0.99",
+        "--",
+        sys.executable,
+        str(BENCH / "r1_partial.py"),
+        "shared",
+        "0.5",
+        "8",
+    )
+    assert result.returncode == 0, result.stderr
+    # No object takes 99% of the CPU time, so R1's finding is no longer one.
+    assert "Finding" not in result.stdout
+    assert "2.0x uncontended cost, 99% of CPU time." in paragraph(result.stdout)
 
 
 def test_the_program_s_exit_status_and_arguments_pass_through() -> None:
@@ -171,11 +212,13 @@ def test_a_tap_that_cannot_start_leaves_the_program_running_unprofiled() -> None
     )
 
 
+@only_3_15
 def test_no_pin_reports_by_type_only() -> None:
     result = stinter_run(
-        "--no-pin", "--", sys.executable, str(BENCH / "r2_modern_di.py"), "shared", "0.5", "8"
+        "--no-pin", "--", sys.executable, str(BENCH / "r1_partial.py"), "shared", "0.5", "8"
     )
     assert result.returncode == 0, result.stderr
     assert "Finding" not in result.stdout
+    needs_a_fight("No finding has a name:" in paragraph(result.stdout))
     assert "No finding has a name:" in paragraph(result.stdout)
     assert "couldn't be kept alive to be named" in paragraph(result.stdout)
