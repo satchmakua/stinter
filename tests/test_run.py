@@ -82,6 +82,10 @@ def test_r1_is_one_finding_naming_the_partial_bound_to_shared() -> None:
         "  Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines"
     )
     assert "LocalWrapper(SHARED)" in result.stdout
+    assert (
+        f"  Test  {sys.executable} -m stinter try --immortal r1_partial:SHARED "
+        f"-- {sys.executable} {source} shared 0.5 {{threads}}"
+    ) in result.stdout
     assert "Nothing else passed the thresholds." in result.stdout
     assert "Samples dropped: 0." in paragraph(result.stdout)
 

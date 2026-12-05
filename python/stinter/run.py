@@ -101,6 +101,12 @@ def run(arguments: argparse.Namespace) -> int:
         seconds=seconds,
         rate=snapshot["rate"],
         dropped=snapshot["dropped"],
+        command=tuple(command),
+        interpreter=(
+            command[0]
+            if _boot.starts_this_interpreter(command[0], sys.executable)
+            else sys.executable
+        ),
     )
     print()
     print(report.render(facts, verdict))

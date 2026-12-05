@@ -204,3 +204,67 @@ def test_plural() -> None:
     assert report.plural(16, "thread") == "16 threads"
     assert report.plural(0, "sample") == "0 samples"
     assert report.plural(12345, "sample") == "12,345 samples"
+
+
+RAN = ("python3.15t", "partial_toy.py", "shared", "2", "16")
+
+
+def test_a_finding_held_by_a_global_ends_with_the_command_that_tests_it() -> None:
+    facts = replace(FACTS, command=RAN, interpreter="python3.15t")
+    text = report.render(facts, findings.judge([PARTIAL], []))
+    lines = ONE_FINDING.splitlines()
+    note_ends = lines.index("        worth reporting to CPython.")
+    lines.insert(
+        note_ends + 1,
+        "  Test  python3.15t -m stinter try --immortal partial_toy:SHARED "
+        "-- python3.15t partial_toy.py shared 2 {threads}",
+    )
+    assert text.splitlines() == lines
+
+
+@pytest.mark.parametrize(
+    ("holder", "command", "text"),
+    [
+        # The program's own file is named without .py.
+        (
+            Holder(module="__main__", name="SHARED", file="/work/partial_toy.py", line=19),
+            RAN,
+            "python -m stinter try --immortal partial_toy:SHARED "
+            "-- python3.15t partial_toy.py shared 2 {threads}",
+        ),
+        # A global of an imported module goes by the module's name.
+        (
+            Holder(module="app.settings", name="CACHE", file="/work/app/settings.py", line=3),
+            ("python", "-m", "app", "--workers", "16"),
+            "python -m stinter try --immortal app.settings:CACHE -- python -m app --workers {threads}",
+        ),
+        # A file whose name isn't a module name is __main__; arguments are quoted.
+        (
+            Holder(module="__main__", name="X", file="/work/my-app.py", line=1),
+            ("python", "my-app.py", "two words", "16"),
+            "python -m stinter try --immortal __main__:X -- python my-app.py 'two words' {threads}",
+        ),
+        # No argument is the thread count, or two could be: the command as it was run.
+        (
+            Holder(module="__main__", name="X", file="/work/app.py", line=1),
+            ("python", "app.py"),
+            "python -m stinter try --immortal app:X -- python app.py"
+            "   (with {threads} where the thread count goes)",
+        ),
+        (
+            Holder(module="__main__", name="X", file="/work/app.py", line=1),
+            ("python", "app.py", "16", "16"),
+            "python -m stinter try --immortal app:X -- python app.py 16 16"
+            "   (with {threads} where the thread count goes)",
+        ),
+    ],
+)
+def test_try_command(holder: Holder, command: tuple[str, ...], text: str) -> None:
+    found = replace(PARTIAL, holders=(holder,))
+    assert report.try_command(found, command, "python") == text
+
+
+def test_no_try_command_without_a_global_or_a_command() -> None:
+    assert report.try_command(replace(PARTIAL, holders=()), RAN, "python") is None
+    assert report.try_command(PARTIAL, (), "python") is None
+    assert not any(line.startswith("  Test") for line in report.finding(PARTIAL, 1, 1))

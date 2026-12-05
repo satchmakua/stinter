@@ -4,7 +4,9 @@ The wording is part of the design, and tests pin it. This module only turns valu
 into text: it looks nothing up and measures nothing.
 """
 
+import shlex
 import textwrap
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import PurePath
 
@@ -32,6 +34,9 @@ NOTHING_FOUND = (
 )
 """What the report says when no object passed the thresholds (DESIGN.md §6.2)."""
 
+PLACEHOLDER = "{threads}"
+"""What stands for the thread count in the command a finding's Test line gives."""
+
 
 @dataclass(frozen=True, slots=True)
 class RunFacts:
@@ -44,6 +49,9 @@ class RunFacts:
         seconds: How long the program ran.
         rate: The sampling rate: 1 call in this many.
         dropped: Samples that were lost.
+        command: The program's command line, as it was given. Empty when unknown; the
+            findings then have no Test line.
+        interpreter: The word that starts this interpreter, for the Test line.
     """
 
     version: str
@@ -52,6 +60,8 @@ class RunFacts:
     seconds: float
     rate: int
     dropped: int
+    command: tuple[str, ...] = ()
+    interpreter: str = "python"
 
 
 def plural(count: int, noun: str) -> str:
@@ -174,13 +184,49 @@ def labelled(
     )
 
 
-def finding(found: Resolved, number: int, of: int) -> list[str]:
+def try_command(found: Resolved, command: Sequence[str], interpreter: str) -> str | None:
+    """Write the `stinter try` command that measures what fixing a finding is worth.
+
+    The thread count in the program's command line is the one argument that equals
+    the number of threads sharing the object; it becomes ``{threads}``. When no
+    argument does, or several do, the command is given as it was run, with a note.
+
+    Args:
+        found: The finding.
+        command: The program's command line, as it was given.
+        interpreter: The word that starts this interpreter.
+
+    Returns:
+        The command, or None when no module global holds the object (`try` reaches
+        objects through one) or the program's command line isn't known.
+    """
+    if not found.holders or not command:
+        return None
+    holder = found.holders[0]
+    module = holder.module
+    if module == "__main__" and holder.file and PurePath(holder.file).stem.isidentifier():
+        module = PurePath(holder.file).stem
+    words = list(command)
+    places = [index for index, word in enumerate(words) if word == str(found.threads)]
+    if len(places) == 1:
+        words[places[0]] = PLACEHOLDER
+    program = " ".join(word if word == PLACEHOLDER else shlex.quote(word) for word in words)
+    text = (
+        f"{shlex.quote(interpreter)} -m stinter try --immortal {module}:{holder.name} -- {program}"
+    )
+    if len(places) != 1:
+        text += f"   (with {PLACEHOLDER} where the thread count goes)"
+    return text
+
+
+def finding(found: Resolved, number: int, of: int, test: str | None = None) -> list[str]:
     """Write one finding.
 
     Args:
         found: The finding.
         number: Its place in the report, from 1.
         of: How many findings the report has.
+        test: The command that measures what fixing it is worth, from `try_command`.
 
     Returns:
         The finding's lines, in the layout of DESIGN.md §6.2.
@@ -212,6 +258,9 @@ def finding(found: Resolved, number: int, of: int) -> list[str]:
     lines.extend(labelled("Or", advice.alternative, column=6))
     if advice.note:
         lines.extend(labelled("Note", advice.note, column=6))
+    if test:
+        # One line however long: it is there to be copied.
+        lines.append(f"  Test  {test}")
     return lines
 
 
@@ -282,7 +331,8 @@ def render(facts: RunFacts, verdict: Verdict) -> str:
     """
     lines = [header(facts), ""]
     for number, found in enumerate(verdict.findings, 1):
-        lines.extend(finding(found, number, len(verdict.findings)))
+        test = try_command(found, facts.command, facts.interpreter)
+        lines.extend(finding(found, number, len(verdict.findings), test))
         lines.append("")
     lines.append(closing(verdict, facts.dropped))
     return "\n".join(lines)
