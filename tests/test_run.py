@@ -1,5 +1,6 @@
 """`stinter run`, end to end: the real module in a subprocess, on the reproducers."""
 
+import json
 import os
 import platform
 import re
@@ -42,6 +43,15 @@ def stinter_run(
         text=True,
         check=False,
         env={**os.environ, **(env or {})},
+    )
+
+
+def stinter_report(*arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "stinter", "report", *arguments],
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
 
@@ -289,3 +299,149 @@ def test_pin_and_no_pin_together_are_refused() -> None:
     result = stinter_run("--pin", "--no-pin", "--", sys.executable, "-c", "pass")
     assert result.returncode == 2
     assert "not allowed with argument" in result.stderr
+
+
+def test_a_saved_report_prints_again_as_the_run_printed_it(tmp_path: Path) -> None:
+    saved = tmp_path / "r1.json"
+    source = BENCH / "r1_partial.py"
+    result = stinter_run(
+        "--out", str(saved), "--", sys.executable, str(source), "shared", "0.5", "8"
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    # The program's line, a blank line, then the report: whatever this machine found.
+    program, blank, printed = result.stdout.split("\n", 2)
+    assert program.startswith("calls/s=")
+    assert blank == ""
+
+    again = stinter_report(str(saved))
+    assert (again.returncode, again.stderr) == (0, "")
+    assert again.stdout == printed
+
+    written = json.loads(saved.read_text())
+    assert written["format"] == "stinter.report/1"
+    assert written["run"]["command"] == [sys.executable, str(source), "shared", "0.5", "8"]
+    assert written["run"]["python"] == platform.python_version()
+    assert written["run"]["machine"] == platform.machine()
+    assert written["run"]["cpus"] == os.process_cpu_count()
+    assert written["calibration"]["uncontended_cycles"] > 0
+    assert written["thresholds"]["min_samples"] == 200
+
+    # --all lists exactly the objects the closing counted.
+    counted = {
+        "shared but uncontended object": len(written["uncontended"]),
+        "short-lived object": len(written["short_lived"]),
+    }
+    closing = paragraph(printed)
+    for noun, count in counted.items():
+        assert (f"{report.plural(count, noun)} " in closing) == (count > 0)
+    assert (report.LISTED_WITH_ALL in closing) == any(counted.values())
+    listed = stinter_report(str(saved), "--all")
+    assert (listed.returncode, listed.stderr) == (0, "")
+    assert listed.stdout.count("\nShared but uncontended ") == len(written["uncontended"])
+    assert listed.stdout.count("\nShort-lived ") == len(written["short_lived"])
+    assert report.LISTED_WITH_ALL not in paragraph(listed.stdout)
+    assert stinter_report(str(saved), "--json").stdout == json.dumps(written, indent=2) + "\n"
+
+    if sys.version_info < (3, 15):
+        return
+    needs_a_fight(len(written["findings"]) == 1)
+    (found,) = written["findings"]
+    assert found["type"] == "functools.partial"
+    assert found["holders"][0]["name"] == "SHARED"
+    assert found["origin"] == {
+        "how": "bound",
+        "file": str(source),
+        "line": line_of(source, "SHARED = functools.partial(f, 1)"),
+    }
+    assert [field["attribute"] for field in found["related"]] == ["args", "func", "keywords"]
+    assert found["lines"][0]["c_caller"] == "partial_vectorcall"
+    assert found["fixes"] == ["copy-per-thread", "thread-local-handle", "borrowed-reference"]
+    assert found["try"] == (
+        f"{sys.executable} -m stinter try --immortal r1_partial:SHARED "
+        f"-- {sys.executable} {source} shared 0.5 {{threads}}"
+    )
+
+
+def test_run_all_lists_what_report_all_lists(tmp_path: Path) -> None:
+    saved = tmp_path / "r2.json"
+    # R2 shares a good many objects that cost nothing to share: the list has entries.
+    result = stinter_run(
+        "--all",
+        "--out",
+        str(saved),
+        "--",
+        sys.executable,
+        str(BENCH / "r2_modern_di.py"),
+        "shared",
+        "0.5",
+        "8",
+    )
+    assert result.returncode == 0, result.stderr
+    printed = result.stdout.split("\n", 2)[2]
+    assert stinter_report(str(saved), "--all").stdout == printed
+    written = json.loads(saved.read_text())
+    assert written["uncontended"], "R2 has objects that are shared and not fought over"
+    assert f"\nShared but uncontended 1 of {len(written['uncontended'])}\n" in printed
+    assert "  Short of    " in printed
+    assert report.LISTED_ABOVE in paragraph(printed)
+
+
+def test_a_report_that_cannot_be_saved_is_refused_before_the_program_runs(tmp_path: Path) -> None:
+    result = stinter_run(
+        "--out",
+        str(tmp_path / "no" / "such" / "r.json"),
+        "--",
+        sys.executable,
+        "-c",
+        "print('ran')",
+    )
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert result.stderr.strip().endswith("r.json: that folder isn't there.")
+    assert result.stderr.startswith("Can't save the report as ")
+
+
+def test_a_report_that_cannot_be_written_is_said_and_fails_the_run(tmp_path: Path) -> None:
+    # The folder is there, so the run starts; the name is a folder, so the write fails.
+    result = stinter_run("--out", str(tmp_path), "--", sys.executable, "-c", "print('ran')")
+    assert result.returncode == 1
+    assert result.stdout.startswith("ran\n")
+    assert "shared decrements sampled" in result.stdout
+    assert result.stderr == f"Couldn't save the report as {tmp_path}: Is a directory.\n"
+
+
+def test_no_report_is_saved_when_the_program_ran_unprofiled(tmp_path: Path) -> None:
+    saved = tmp_path / "none.json"
+    result = stinter_run(
+        "--rate", "0", "--out", str(saved), "--", sys.executable, "-c", "print('ran')"
+    )
+    assert result.returncode == 0
+    assert result.stdout == "ran\n"
+    assert not saved.exists()
+
+
+def test_the_report_is_saved_where_it_was_asked_wherever_the_program_goes(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "stinter",
+            "run",
+            "--out",
+            "kept.json",
+            "--",
+            sys.executable,
+            "-c",
+            f"import os; os.chdir({str(elsewhere)!r})",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=tmp_path,
+    )
+    assert (result.returncode, result.stderr) == (0, "")
+    assert json.loads((tmp_path / "kept.json").read_text())["format"] == "stinter.report/1"
+    assert not (elsewhere / "kept.json").exists()

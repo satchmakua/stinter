@@ -9,7 +9,7 @@ import argparse
 import sys
 from collections.abc import Callable, Sequence
 
-from stinter import __version__, curve, doctor, run, try_
+from stinter import __version__, curve, doctor, document, run, try_
 
 
 def _run_doctor(_arguments: argparse.Namespace) -> int:
@@ -66,7 +66,10 @@ def build_parser() -> argparse.ArgumentParser:
     run_command = commands.add_parser(
         "run",
         help="run a program and report the objects its threads fight over",
-        usage="python -m stinter run [-h] [--rate N] [--no-pin] [--no-repr] -- command...",
+        usage=(
+            "python -m stinter run [-h] [--rate N] [--min-share SHARE] [--pin | --no-pin] "
+            "[--no-repr] [--out FILE] [--all] -- command..."
+        ),
         description=(
             "Run a program inside this interpreter with the sampler on, then name the "
             "shared objects whose reference counts its threads fought over."
@@ -75,6 +78,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_arguments(run_command)
     run_command.set_defaults(handler=run.run)
+    report_command = commands.add_parser(
+        "report",
+        help="print a report that `run --out FILE` saved",
+        description=(
+            "Print a saved report again, as the run printed it. Nothing is measured or "
+            "judged again: the file holds what the run found."
+        ),
+        epilog="example: python -m stinter report r1.json --all",
+    )
+    document.add_arguments(report_command)
+    report_command.set_defaults(handler=document.run)
     try_command = commands.add_parser(
         "try",
         help="measure what a program gains when one object's reference count is never written",

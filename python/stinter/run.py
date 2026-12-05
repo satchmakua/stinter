@@ -2,15 +2,20 @@
 
 The program runs inside this interpreter, as its ``__main__``, with the tap started
 before any of its code. When it ends, sampling stops, the sampled objects that are still
-alive are named, and the report is printed (DESIGN.md §6.1, §6.2). If the tap can't start, the reason is
-printed and the program runs unprofiled (DESIGN.md §6.7).
+alive are named, and the report is printed, and saved as JSON when ``--out`` names a
+file (DESIGN.md §6.1, §6.2). If the tap can't start, the reason is printed and the
+program runs unprofiled (DESIGN.md §6.7).
 """
 
 import argparse
+import os
+import platform
 import sys
 import time
+from datetime import UTC, datetime
+from pathlib import Path
 
-from stinter import __version__, _boot, findings, report, resolve
+from stinter import __version__, _boot, document, findings, report, resolve
 from stinter.interpreter import GIL_REFUSAL, current, refusal
 
 
@@ -59,6 +64,18 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="leave the short repr of each object out of the report",
     )
     parser.add_argument(
+        "--out",
+        metavar="FILE",
+        help="also save the report as JSON, for `stinter report FILE` to print again",
+    )
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        dest="everything",
+        help="also list the objects that were shared but uncontended, and the ones that "
+        "were gone before they could be named",
+    )
+    parser.add_argument(
         "program",
         nargs=argparse.REMAINDER,
         metavar="command",
@@ -71,11 +88,13 @@ def run(arguments: argparse.Namespace) -> int:
 
     Args:
         arguments: The parsed command line: `rate`, `min_share`, `pin`, `no_repr`,
-            `program`.
+            `out`, `everything`, `program`.
 
     Returns:
         The program's own exit status; 2 when the command can't be run inside this
-        interpreter; 1 on an interpreter running with the GIL.
+        interpreter, or `out` is in a folder that isn't there; 1 on an interpreter
+        running with the GIL, or when the program ended well and the report couldn't
+        be saved.
     """
     command = list(arguments.program)
     if command and command[0] == "--":
@@ -89,6 +108,15 @@ def run(arguments: argparse.Namespace) -> int:
         program = _boot.plan(command, sys.executable)
     except _boot.CommandRefused as refused:
         print(refused, file=sys.stderr)
+        return 2
+    # Where the report goes is settled now: the program may change the working folder, and
+    # a folder that isn't there is better said before the program has run for an hour.
+    out = None if arguments.out is None else Path(arguments.out).resolve()
+    if out is not None and not out.parent.is_dir():
+        print(
+            f"Can't save the report as {arguments.out}: that folder isn't there.",
+            file=sys.stderr,
+        )
         return 2
 
     profiling = False
@@ -104,6 +132,7 @@ def run(arguments: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
+    started = datetime.now(UTC).isoformat(timespec="seconds")
     began = time.perf_counter()
     status, main = _boot.execute(program)
     seconds = time.perf_counter() - began
@@ -132,7 +161,20 @@ def run(arguments: argparse.Namespace) -> int:
             if _boot.starts_this_interpreter(command[0], sys.executable)
             else sys.executable
         ),
+        system=f"{platform.system()} {platform.release()}",
+        machine=platform.machine(),
+        cpus=os.process_cpu_count() or 0,
+        started=started,
     )
     print()
-    print(report.render(facts, verdict))
+    print(report.render(facts, verdict, everything=arguments.everything))
+    if out is not None:
+        try:
+            document.save(str(out), facts, verdict)
+        except OSError as problem:
+            print(
+                f"Couldn't save the report as {arguments.out}: {problem.strerror or problem}.",
+                file=sys.stderr,
+            )
+            return status or 1
     return status
