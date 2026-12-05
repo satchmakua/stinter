@@ -30,12 +30,13 @@ It needs no root, no hardware counters and no special Python build, so it works 
 CI and WSL2. Planned for Linux x86-64 and aarch64, CPython 3.14t and 3.15t, installed from PyPI
 into the free-threaded environment.
 
-**Status:** early, 2026-12-04. `stinter doctor` checks the interpreter, the two reproducers are
-in [`bench/`](bench/), and `stinter curve` measures how a program scales. The sampler works on
-Linux x86-64: it patches the interpreter, samples 1 call in 64, keeps the most sampled objects
-alive, and names them when the program ends. On the reproducer for CPython issue 159157 it
-comes back with the partial bound to the global `SHARED`, the line that calls it, and
-`partial_vectorcall`. The `stinter run` command and the report above come next;
+**Status:** early, 2026-12-04. On Linux x86-64, `stinter run` runs a program under the sampler
+and prints the report: on the reproducer for CPython issue 159157 it is one finding, the
+partial bound to the global `SHARED`, with the line that calls it and `partial_vectorcall`,
+and on the per-thread control it finds nothing. `stinter curve` measures how a program
+scales, and `stinter doctor` checks the interpreter. Not built yet: the cost figure (the
+report gives time stamp ticks per drop, and on a program with many shared objects it still
+lists the ones that are shared but cheap), `stinter try`, and aarch64.
 [ROADMAP.md](ROADMAP.md) has the order.
 
 ---
@@ -102,6 +103,46 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
    On the same machine (Ryzen 9 8940HX, CPython 3.15.2, 2026-12-04) it rose from 39.14 to
    330.72, 8.45 times the one-thread rate.
 
+4. Ask Stinter why. This runs the same reproducer once, at 16 threads for 2 seconds, with the
+   sampler on:
+
+   ```bash
+   uv run python -m stinter run -- python bench/r1_partial.py shared 2 16
+   ```
+
+   The program's own output comes first, then the report (same machine and day):
+
+   ```text
+   calls/s=3.18M  r1_partial shared, 16 threads, 2 s, CPython 3.15.2, GIL off
+
+   Stinter 0.0.1 · python 3.15.2 free-threaded · 17 threads · 2.2 s · 1 in 64 shared decrements sampled
+
+   Finding 1 of 1: reference-count contention
+     Object      functools.partial  functools.partial(<function f>, 1)
+     Held by     the global SHARED in r1_partial.py, set at line 34
+     Shared by   16 threads, two or more of them at once in 100% of 10 ms windows
+     Cost        648 time stamp ticks per drop (median)
+     Touched at  r1_partial.py:54   SHARED()   16 threads   100% of samples   inside C: partial_vectorcall
+     Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines
+
+     Why   Threads that don't own them take and drop references to this object's fields at
+           the line above, so all 16 threads write the same counters.
+     Fix   Give each thread its own: create the functools.partial inside the thread
+           function, or pass a fresh one to each thread.
+     Or    Keep one, and hand each thread a ft_utils.local.LocalWrapper(SHARED).
+     Note  The references are taken inside C (partial_vectorcall), not by your Python code.
+           If that function is CPython's and a copy per thread isn't possible, this is
+           worth reporting to CPython.
+
+   Nothing else passed the thresholds. Samples dropped: 0. Thresholds: 200 samples, 2
+   threads, 20% overlap.
+   ```
+
+   The header counts 17 threads because the main thread is one. With `perthread` in place of
+   `shared` the report is "No reference-count contention found." The command after `--` has to
+   start the interpreter that runs Stinter: the program runs inside it, not in a second
+   process.
+
 ### Commands
 
 | Command | What it does |
@@ -109,6 +150,7 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
 | `uv sync` | Build the tap and install everything |
 | `uv run python -m stinter doctor` | Check the interpreter |
 | `uv run python -m stinter curve -- <command with {threads}>` | Measure a program at 1, 2, 4, 8 and 16 threads |
+| `uv run python -m stinter run -- python <program> <arguments>` | Run a program under the sampler and print the report |
 | `uv run python bench/r1_partial.py shared 2 8` | Run one reproducer once ([`bench/`](bench/README.md)) |
 | `uv run pytest` | Python tests |
 | `cargo test` | Rust tests (no Python needed) |

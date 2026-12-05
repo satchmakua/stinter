@@ -1,0 +1,107 @@
+"""``stinter run``: run a program under the sampler and report what it found.
+
+The program runs inside this interpreter, as its ``__main__``, with the tap started
+before any of its code. When it ends, sampling stops, the pinned objects are named, and
+the report is printed (DESIGN.md §6.1, §6.2). If the tap can't start, the reason is
+printed and the program runs unprofiled (DESIGN.md §6.7).
+"""
+
+import argparse
+import sys
+import time
+
+from stinter import __version__, _boot, findings, report, resolve
+from stinter.interpreter import GIL_REFUSAL, current, refusal
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add `run`'s options and its command to a parser.
+
+    Args:
+        parser: The `run` command's parser.
+    """
+    parser.add_argument(
+        "--rate",
+        type=int,
+        default=_boot.DEFAULT_RATE,
+        metavar="N",
+        help="sample 1 shared decrement in N (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--no-pin",
+        action="store_true",
+        help="don't keep sampled objects alive; they are then reported by type only",
+    )
+    parser.add_argument(
+        "--no-repr",
+        action="store_true",
+        help="leave the short repr of each object out of the report",
+    )
+    parser.add_argument(
+        "program",
+        nargs=argparse.REMAINDER,
+        metavar="command",
+        help="the program to run, after --: python program.py, python -m module",
+    )
+
+
+def run(arguments: argparse.Namespace) -> int:
+    """Run a program under the sampler and print the report.
+
+    Args:
+        arguments: The parsed command line: `rate`, `no_pin`, `no_repr`, `program`.
+
+    Returns:
+        The program's own exit status; 2 when the command can't be run inside this
+        interpreter; 1 on an interpreter running with the GIL.
+    """
+    command = list(arguments.program)
+    if command and command[0] == "--":
+        command = command[1:]
+    interpreter = current()
+    reason = refusal(interpreter)
+    if reason == GIL_REFUSAL:
+        print(reason, file=sys.stderr)
+        return 1
+    try:
+        program = _boot.plan(command, sys.executable)
+    except _boot.CommandRefused as refused:
+        print(refused, file=sys.stderr)
+        return 2
+
+    profiling = False
+    if reason is None:
+        try:
+            _boot.start(arguments.rate, pin=not arguments.no_pin)
+            profiling = True
+        except _boot.TapRefused as refused:
+            reason = str(refused)
+    if not profiling:
+        print(
+            f"Not profiling. {reason} The program runs as it would without Stinter.",
+            file=sys.stderr,
+        )
+
+    began = time.perf_counter()
+    status, main = _boot.execute(program)
+    seconds = time.perf_counter() - began
+    if not profiling:
+        return status
+
+    _boot.stop()
+    pinned = _boot.take_pinned()
+    snapshot = _boot.snapshot()
+    modules = {**sys.modules, "__main__": main}
+    resolution = resolve.resolve(snapshot, pinned, looks=not arguments.no_repr, modules=modules)
+    verdict = findings.judge(resolution.objects, resolution.unnamed)
+    facts = report.RunFacts(
+        version=__version__,
+        python=interpreter.version_text,
+        threads=snapshot["threads"],
+        seconds=seconds,
+        rate=snapshot["rate"],
+        dropped=snapshot["dropped"],
+    )
+    print()
+    print(report.render(facts, verdict))
+    return status

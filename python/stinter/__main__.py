@@ -9,7 +9,7 @@ import argparse
 import sys
 from collections.abc import Callable, Sequence
 
-from stinter import __version__, curve, doctor
+from stinter import __version__, curve, doctor, run
 
 
 def _run_doctor(_arguments: argparse.Namespace) -> int:
@@ -63,6 +63,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     curve.add_arguments(curve_command)
     curve_command.set_defaults(handler=curve.run)
+    run_command = commands.add_parser(
+        "run",
+        help="run a program and report the objects its threads fight over",
+        usage="python -m stinter run [-h] [--rate N] [--no-pin] [--no-repr] -- command...",
+        description=(
+            "Run a program inside this interpreter with the sampler on, then name the "
+            "shared objects whose reference counts its threads fought over."
+        ),
+        epilog="example: python -m stinter run -- python bench/r1_partial.py shared 2 16",
+    )
+    run.add_arguments(run_command)
+    run_command.set_defaults(handler=run.run)
     return parser
 
 

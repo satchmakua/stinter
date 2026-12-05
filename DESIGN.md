@@ -4,7 +4,7 @@
 > reference counts the threads fight over, the lines that touch them, and what it is worth
 > to fix each one, measured rather than guessed.
 
-**Status:** Designed 2026-12-02; walking skeleton built 2026-12-04, M0 not started. · **Language:** Rust core,
+**Status:** Designed 2026-12-02; building since 2026-12-04, M0 under way ([ROADMAP.md](ROADMAP.md) says how far). · **Language:** Rust core,
 Python command line · **Stack target:** free-threaded CPython 3.14 and 3.15 on Linux x86-64 and
 aarch64, shipped as a PyPI wheel
 
@@ -604,13 +604,21 @@ hot path. `_boot.py` is the only module that imports the tap. The PyO3 binding i
 behind the crate's `extension` feature, which only the wheel build turns on, so everything else in
 the tap compiles and runs its tests with no Python present.
 
-**One run, end to end.** `stinter run` checks the interpreter, then runs
-`python3.15t -m stinter._boot app.py args`. `_boot` loads the tap, which calibrates, patches
+**One run, end to end.** `stinter run -- python3.15t app.py args` checks the interpreter, then
+works out what that command would have this interpreter run (a script, `-m module` or
+`-c code`) and runs it in the same process. No second interpreter is started: Stinter is
+already running inside the one the tap was built for, and the program's objects have to be in
+reach when the report is written. `_boot` starts the tap, which calibrates, patches
 `_Py_DecRefShared` and starts the collector; wraps `threading.Thread.start` and
-`concurrent.futures.Executor.submit` to record hand-offs; and runs the program as `__main__`
-with `runpy`. Worker threads sample as they go. At exit (`atexit`, or a `SIGINT` handler that
-stops sampling first), the tap stops sampling, drains the rings, and hands the tables to
-`resolve.py`, which writes `stinter-<pid>.json` and prints the text report.
+`concurrent.futures.Executor.submit` to record hand-offs; and runs the program as a fresh
+`__main__` module with its own `sys.argv` and `sys.path[0]`, then waits for its threads as the
+interpreter would. It compiles and executes the program itself, not through `runpy`, because
+`runpy.run_path` puts `sys.modules` back as it was when the program ends
+([runpy](https://docs.python.org/3.15/library/runpy.html#runpy.run_path)), and the program's
+module, still in `sys.modules`, is how a finding gets its name. Worker threads sample as they go. When the program ends (it returns, calls
+`sys.exit`, raises, or is stopped with Ctrl+C), the tap stops sampling, drains the rings, and
+hands the tables to `resolve.py`; the text report is printed after the program's own output,
+`stinter-<pid>.json` is written, and Stinter exits with the program's exit status.
 
 ---
 
@@ -655,15 +663,16 @@ Finding 1 of 1: reference-count contention
   Cost        at least 25% of the threads' CPU time goes to dropping references to it
               (412 ticks per drop; 21 when uncontended on this machine)
   Touched at  partial_toy.py:30   fn(2)   16 threads   100% of samples   inside C: partial_vectorcall
-  Also hot    its .func (function f), .args (tuple (1,)), .keywords (dict {}): same lines
+  Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines
 
-  Why   Every call takes and drops references to this object and its fields from threads
-        that don't own them, so all 16 cores write the same counters.
-  Fix   Give each thread its own: build functools.partial(f, 1) inside the thread
+  Why   Threads that don't own them take and drop references to this object's fields at
+        the line above, so all 16 threads write the same counters.
+  Fix   Give each thread its own: create the functools.partial inside the thread
         function, or pass a fresh one to each thread.
   Or    Keep one, and hand each thread a ft_utils.local.LocalWrapper(SHARED).
-  Note  The references are taken inside CPython (partial_vectorcall), not by your code.
-        If a copy per thread isn't possible, this is worth reporting to CPython.
+  Note  The references are taken inside C (partial_vectorcall), not by your Python code.
+        If that function is CPython's and a copy per thread isn't possible, this is
+        worth reporting to CPython.
   Test  python3.15t -m stinter try --immortal partial_toy:SHARED -- python3.15t partial_toy.py shared 2 {threads}
 
 Nothing else passed the thresholds. 3 shared but uncontended objects and 2 short-lived
@@ -675,6 +684,22 @@ When nothing passes: "No reference-count contention found. If the program still 
 look at lock waits (samply shows time in `_PyMutex_LockTimed` and `_PyCriticalSection_BeginSlow`)
 and at work that isn't parallel." A tool that says "nothing here" plainly is as useful as one
 that finds something.
+
+**The wording follows what was measured.** "Why" says threads, not cores, because threads are
+what the tap counts; it says "this object's fields" when the samples were of the fields and
+"this object" when they were of the object. "Touched at" ends with who dropped the reference:
+`inside C: name` for a C function, or `bytecode: OPERATION` when it was the interpreter's own
+handler for one of the program's bytecode operations (they appear in the symbol table as
+`_TAIL_CALL_<OPERATION>`), in which case there is no Note, since no C function is at fault. When
+objects passed the thresholds but none could be kept alive to be named (`--no-pin`, or objects
+too short-lived to pin), the report says "No finding has a name" with the busiest one's type and
+line, never "nothing found".
+
+**Three parts wait for the milestone that measures them.** Until the calibration exists (M1)
+the Cost line reads "412 time stamp ticks per drop (median)", with no share of CPU time and no
+uncontended figure, and the thresholds sentence lists the three that are applied: samples,
+threads, overlap. The Test line arrives with `try` (M0.6). Until `report --all` exists the
+closing says the other objects "are not shown".
 
 **The JSON** (`stinter.report/1`) holds the run facts, the calibration, the thresholds, and per
 object: address, type, repr, holders, origin, threads, samples, overlap, cycles, cost share,
@@ -841,8 +866,10 @@ split.
   **Number:** R1 at 16 threads, before and after (0.17x and about 8.8x on my machine), with the
   report naming `SHARED` first. **Test:** the report's first finding on R1 is the partial bound
   to `SHARED`, with the line of the call in the worker loop and `partial_vectorcall`; on R2, the
-  singleton; the per-thread-copy
-  control has no finding; overhead at most 10%.
+  cache entry that holds the singleton, with the singleton listed under it (*measured* on
+  3.15.2: both are sampled from 15 of the 16 threads, all but the one that owns them, and
+  section 4.3 lists a hot object under the hot object that refers to it); the per-thread-copy control has no finding; overhead
+  at most 10%.
 - **M1: Contention, not sharing.** Calibration, windows, the five thresholds set from the
   benchmark, the cost lower bound, the JSON report, drop counting, overhead under 5%.
   **Number:** false findings on all controls (target 0) and overhead at 16 threads on R1 to R3.
