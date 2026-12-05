@@ -64,6 +64,7 @@ def test_advice_for_an_object_whose_fields_c_code_takes() -> None:
         "If that function is CPython's and a copy per thread isn't possible, this is worth "
         "reporting to CPython."
     )
+    assert advice.ids == ("copy-per-thread", "thread-local-handle", "borrowed-reference")
 
 
 def test_advice_for_an_object_the_bytecode_drops() -> None:
@@ -84,6 +85,7 @@ def test_advice_for_an_object_the_bytecode_drops() -> None:
     assert advice.alternative.endswith("LocalWrapper(the object).")
     # The program's own bytecode dropped the references: nothing to say about C.
     assert advice.note is None
+    assert advice.ids == ("copy-per-thread", "thread-local-handle")
     assert fixes.advise(replace(by_bytecode, lines=())).note is None
 
 

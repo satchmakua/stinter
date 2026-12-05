@@ -85,7 +85,7 @@ def test_the_baseline_comes_from_the_taps_snapshot() -> None:
         "ticks_per_second": 2.5e9,
     }
     assert findings.baseline(snapshot) == findings.Baseline(  # type: ignore[arg-type]
-        uncontended=24, timer=18, cpu_ticks=5e9, rate=64
+        uncontended=24, timer=18, cpu_ticks=5e9, rate=64, ticks_per_second=2.5e9
     )
 
 
@@ -96,6 +96,7 @@ def test_judge_orders_findings_by_time_not_by_count() -> None:
     calm = replace(SHARED, address=3, overlap_windows=0)
     alone = replace(SHARED, address=4, threads=1)
     brief = Unnamed(
+        address=0x2000,
         type_name="dict",
         lines=(),
         samples=400,
@@ -106,6 +107,7 @@ def test_judge_orders_findings_by_time_not_by_count() -> None:
         median_cycles=400,
     )
     noise = Unnamed(
+        address=0x3000,
         type_name="dict",
         lines=(),
         samples=3,
@@ -116,6 +118,7 @@ def test_judge_orders_findings_by_time_not_by_count() -> None:
         median_cycles=400,
     )
     lonely = Unnamed(
+        address=0x4000,
         type_name="dict",
         lines=(),
         samples=4000,

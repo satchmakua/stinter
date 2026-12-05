@@ -84,41 +84,135 @@ def test_nothing_found_says_so_plainly() -> None:
     assert report.NOTHING_FOUND.startswith("No reference-count contention found. If the program")
 
 
-def test_the_closing_counts_what_is_not_shown() -> None:
-    calm = replace(PARTIAL, address=2, overlap_windows=0)
+CALM = replace(PARTIAL, address=2, overlap_windows=0)
+BRIEF = Unnamed(
+    address=0x2000,
+    type_name="dict",
+    lines=(replace(PARTIAL.lines[0], file="/work/server.py", line=41, samples=400, threads=4),),
+    samples=400,
+    threads=4,
+    windows=10,
+    overlap_windows=9,
+    cycles=320_000,
+    median_cycles=400,
+)
+
+
+def test_the_closing_counts_what_all_would_list() -> None:
     alone = replace(PARTIAL, address=3, threads=1)
-    brief = Unnamed(
-        type_name="dict",
-        lines=(),
-        samples=400,
-        threads=4,
-        windows=10,
-        overlap_windows=9,
-        cycles=160_000,
-        median_cycles=400,
-    )
     # One thread's own object is named when it outlives the run, and is not counted.
-    verdict = findings.judge([PARTIAL, calm, alone], [brief], BASELINE)
+    verdict = findings.judge([PARTIAL, CALM, alone], [BRIEF], BASELINE)
     assert report.closing(verdict, dropped=1234) == (
         "Nothing else passed the thresholds. 1 shared but uncontended object and 1 short-lived\n"
-        "object are not shown. Samples dropped: 1,234. Thresholds: 200 samples, 2 threads, 20%\n"
-        "overlap, 2.0x uncontended cost, 1% of CPU time."
+        "object are listed with --all. Samples dropped: 1,234. Thresholds: 200 samples, 2\n"
+        "threads, 20% overlap, 2.0x uncontended cost, 1% of CPU time."
     )
+    # A report that lists them says so, and doesn't send the reader to an option.
+    listed = " ".join(report.closing(verdict, dropped=0, everything=True).split())
+    assert "1 shared but uncontended object and 1 short-lived object are listed above." in listed
+    assert "--all" not in listed
+
+
+@pytest.mark.parametrize(
+    ("named", "unnamed", "sentence"),
+    [
+        ([PARTIAL, CALM], [], "1 shared but uncontended object is listed with --all."),
+        ([PARTIAL, CALM, replace(CALM, address=4)], [], "2 shared but uncontended objects are"),
+        ([PARTIAL], [BRIEF], "1 short-lived object is listed with --all."),
+        # With no finding the closing still says what was shared: that is when a reader
+        # most wants to look.
+        ([CALM], [], "isn't parallel. 1 shared but uncontended object is listed with --all."),
+    ],
+)
+def test_the_closing_counts_only_what_there_is(
+    named: list[Resolved], unnamed: list[Unnamed], sentence: str
+) -> None:
+    text = " ".join(report.closing(findings.judge(named, unnamed, BASELINE), dropped=0).split())
+    assert sentence in text
+    # A group with nothing in it is left out, not counted as 0.
+    assert " 0 shared" not in text
+    assert " 0 short-lived" not in text
+
+
+def test_nothing_to_list_is_not_mentioned() -> None:
+    for named in ([PARTIAL], []):
+        text = report.closing(findings.judge(named, [], BASELINE), dropped=0)
+        assert "listed" not in text
+
+
+EVERYTHING = """\
+Shared but uncontended 1 of 1
+  Object      functools.partial  functools.partial(<function f>, 1)
+  Held by     the global SHARED in partial_toy.py, set at line 19
+  Shared by   16 threads, two or more of them at once in 0% of 10 ms windows
+  Cost        at least 25% of the threads' CPU time goes to dropping references to it
+              (412 ticks per drop; 21 when uncontended on this machine)
+  Touched at  partial_toy.py:30   fn(2)   16 threads   100% of samples   inside C: partial_vectorcall
+  Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines
+  Short of    20% overlap
+
+Short-lived 1 of 1
+  Object      dict, gone before the program ended
+  Shared by   4 threads, two or more of them at once in 90% of 10 ms windows
+  Cost        at least 4% of the threads' CPU time goes to dropping references to it
+              (400 ticks per drop; 21 when uncontended on this machine)
+  Touched at  server.py:41   fn(2)   4 threads   100% of samples   inside C: partial_vectorcall
+
+Nothing else passed the thresholds. 1 shared but uncontended object and 1 short-lived
+object are listed above. Samples dropped: 0. Thresholds: 200 samples, 2 threads, 20%
+overlap, 2.0x uncontended cost, 1% of CPU time."""
+
+
+def test_all_lists_the_rest_after_the_findings() -> None:
+    verdict = findings.judge([PARTIAL, CALM], [BRIEF], BASELINE)
+    plain = report.render(FACTS, verdict)
+    everything = report.render(FACTS, verdict, everything=True)
+    findings_part = ONE_FINDING[: ONE_FINDING.index("Nothing else passed")]
+    assert plain.startswith(findings_part)
+    assert "Shared but uncontended 1" not in plain
+    assert everything == findings_part + EVERYTHING
+
+
+def test_all_adds_nothing_when_there_is_nothing_more() -> None:
+    verdict = findings.judge([PARTIAL], [], BASELINE)
+    assert report.render(FACTS, verdict, everything=True) == ONE_FINDING
+
+
+@pytest.mark.parametrize(
+    ("found", "missed"),
+    [
+        (CALM, "20% overlap"),
+        (replace(PARTIAL, median_cycles=41), "2.0x uncontended cost"),
+        (replace(PARTIAL, cycles=156_000), "1% of CPU time"),
+        (
+            replace(PARTIAL, overlap_windows=0, median_cycles=21, cycles=100_000),
+            "20% overlap, 2.0x uncontended cost, 1% of CPU time",
+        ),
+    ],
+)
+def test_a_shared_object_says_which_thresholds_it_fell_short_of(
+    found: Resolved, missed: str
+) -> None:
+    assert report.short_of(found, BASELINE, findings.DEFAULT) == missed
+    lines = report.uncontended(found, 2, 7, BASELINE, findings.DEFAULT)
+    assert lines[0] == "Shared but uncontended 2 of 7"
+    assert lines[-1] == f"  Short of    {missed}"
+    # Nothing to fix, so no advice and no experiment.
+    assert not any(line.lstrip().startswith(("Why", "Fix", "Or ", "Test")) for line in lines)
+
+
+def test_a_short_lived_object_with_no_type_left_says_so() -> None:
+    gone = replace(BRIEF, type_name=None, lines=())
+    assert report.short_lived(gone, 1, 3, BASELINE)[:2] == [
+        "Short-lived 1 of 3",
+        "  Object      type not known, gone before the program ended",
+    ]
 
 
 def test_objects_that_were_never_pinned_are_not_called_nothing() -> None:
-    line = replace(PARTIAL.lines[0], file="/work/server.py", line=41)
-    brief = Unnamed(
-        type_name="dict",
-        lines=(line,),
-        samples=400,
-        threads=4,
-        windows=10,
-        overlap_windows=9,
-        cycles=320_000,
-        median_cycles=400,
-    )
+    brief = BRIEF
     gone = Unnamed(
+        address=0x4000,
         type_name=None,
         lines=(),
         samples=300,
@@ -133,7 +227,7 @@ def test_objects_that_were_never_pinned_are_not_called_nothing() -> None:
         "No finding has a name: 2 objects passed the thresholds but didn't outlive the run, "
         "so nothing was left to name. The busiest is a dict, touched at server.py:41. "
         "--pin keeps such objects alive to be named, and can change how the program runs. "
-        "Samples dropped: 0."
+        "2 short-lived objects are listed with --all. Samples dropped: 0."
     )
     assert "No reference-count contention found" not in text
 
@@ -146,7 +240,8 @@ def test_objects_that_were_never_pinned_are_not_called_nothing() -> None:
     text = " ".join(report.closing(verdict, dropped=0, pinned_any=True).split())
     assert text.startswith(
         "No finding has a name: 1 object passed the thresholds but died too soon to be "
-        "pinned. The busiest is a dict, touched at server.py:41. " + report.PINNED_ANY
+        "pinned. The busiest is a dict, touched at server.py:41. "
+        "1 short-lived object is listed with --all. " + report.PINNED_ANY
     )
     assert "--pin keeps" not in text
 

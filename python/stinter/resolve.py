@@ -170,6 +170,7 @@ class Unnamed:
     """An address that was sampled but has no object to speak for it, so it has no name.
 
     Attributes:
+        address: The address that was sampled. A number only: nothing is left there.
         type_name: The type its samples saw, or None when that type is gone too or the
             address stood for objects of several types.
         lines: The source lines that dropped the references.
@@ -181,6 +182,7 @@ class Unnamed:
         median_cycles: The median ticks of one sampled call.
     """
 
+    address: int
     type_name: str | None
     lines: tuple[Line, ...]
     samples: int
@@ -665,6 +667,7 @@ def resolve(
         kind = None if row["reused"] else types.get(row["type"])
         unnamed.append(
             Unnamed(
+                address=row["address"],
                 type_name=type_name(kind) if kind is not None else None,
                 lines=touched(row["sites"], codes, name_function),
                 samples=row["samples"],
@@ -731,7 +734,7 @@ def resolve(
             )
         )
     objects.sort(key=lambda entry: (-entry.samples, entry.address))
-    unnamed.sort(key=lambda entry: -entry.samples)
+    unnamed.sort(key=lambda entry: (-entry.samples, entry.address))
     return Resolution(objects=tuple(objects), unnamed=tuple(unnamed))
 
 

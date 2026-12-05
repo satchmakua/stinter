@@ -64,12 +64,15 @@ class Baseline:
         timer: The ticks the timing itself adds to each sample.
         cpu_ticks: The CPU time all the threads used over the run, in ticks.
         rate: The sampling rate: 1 call in this many.
+        ticks_per_second: How many ticks one second took over the run, which turns any
+            figure in ticks into time; 0 when it wasn't measured.
     """
 
     uncontended: int
     timer: int
     cpu_ticks: float
     rate: int
+    ticks_per_second: float = 0.0
 
 
 class Sampled(Protocol):
@@ -127,13 +130,15 @@ def baseline(snapshot: Snapshot) -> Baseline:
         snapshot: What the tap saw, taken after it stopped.
 
     Returns:
-        The calibration, the threads' CPU time in ticks, and the sampling rate.
+        The calibration, the threads' CPU time in ticks, the sampling rate and the
+        tick rate.
     """
     return Baseline(
         uncontended=snapshot["uncontended_cycles"],
         timer=snapshot["timer_cycles"],
         cpu_ticks=snapshot["cpu_seconds"] * snapshot["ticks_per_second"],
         rate=snapshot["rate"],
+        ticks_per_second=snapshot["ticks_per_second"],
     )
 
 

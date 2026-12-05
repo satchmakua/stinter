@@ -268,6 +268,7 @@ def test_resolve_treats_only_named_addresses_as_objects() -> None:
     assert resolution.objects == ()
     assert resolution.unnamed == (
         resolve.Unnamed(
+            address=0x10,
             type_name="dict",
             lines=(),
             samples=500,
@@ -278,6 +279,7 @@ def test_resolve_treats_only_named_addresses_as_objects() -> None:
             median_cycles=2,
         ),
         resolve.Unnamed(
+            address=0x20,
             type_name=None,
             lines=(),
             samples=300,

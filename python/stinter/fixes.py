@@ -12,6 +12,16 @@ from dataclasses import dataclass
 
 from stinter.resolve import Resolved
 
+COPY_PER_THREAD = "copy-per-thread"
+"""The fix that gives each thread its own object."""
+
+THREAD_LOCAL_HANDLE = "thread-local-handle"
+"""The fix that keeps one object and hands each thread a handle to it."""
+
+BORROWED_REFERENCE = "borrowed-reference"
+"""The fix for C code that takes and drops a reference on every call: borrow it there,
+or report it to whoever owns that code."""
+
 _BYTECODE_PREFIX = "_TAIL_CALL_"
 _EVAL_LOOP = "_PyEval_EvalFrameDefault"
 
@@ -26,12 +36,15 @@ class Advice:
         alternative: What to do when the first fix isn't possible.
         note: A remark on who takes the references, or None when the program's own
             bytecode does.
+        ids: The catalogue's names for the fixes offered, in the order they are given.
+            They are what a saved report records, so they never change meaning.
     """
 
     why: str
     fix: str
     alternative: str
     note: str | None
+    ids: tuple[str, ...]
 
 
 def bytecode_operation(caller: str | None) -> str | None:
@@ -62,8 +75,8 @@ def advise(found: Resolved) -> Advice:
         found: The finding.
 
     Returns:
-        The explanation, the fix to try first, the alternative, and a note when C
-        code other than the interpreter's loop takes the references.
+        The explanation, the fix to try first, the alternative, a note when C code
+        other than the interpreter's loop takes the references, and the fixes' names.
     """
     threads = found.threads
     if found.fields:
@@ -93,4 +106,9 @@ def advise(found: Resolved) -> Advice:
         ),
         alternative=(f"Keep one, and hand each thread a ft_utils.local.LocalWrapper({name})."),
         note=note,
+        ids=(
+            (COPY_PER_THREAD, THREAD_LOCAL_HANDLE, BORROWED_REFERENCE)
+            if note
+            else (COPY_PER_THREAD, THREAD_LOCAL_HANDLE)
+        ),
     )
