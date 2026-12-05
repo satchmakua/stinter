@@ -68,6 +68,7 @@ class Snapshot(TypedDict):
         dropped: Samples lost because a buffer was full or none was free.
         untracked: Samples ignored because too many addresses were already tracked.
         tracked: How many object addresses are tracked.
+        threads: How many distinct threads were sampled at least once.
         objects: The most sampled objects, most first.
     """
 
@@ -77,6 +78,7 @@ class Snapshot(TypedDict):
     dropped: int
     untracked: int
     tracked: int
+    threads: int
     objects: list[ObjectRow]
 
 def function_at(address: int) -> str | None:

@@ -10,7 +10,7 @@
 //! threads on it, and where the calls came from (DESIGN.md §4.3). They also say when an
 //! address has earned a place on the hot list (DESIGN.md §4.4).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ring::Sample;
 
@@ -121,6 +121,8 @@ pub struct Tables {
     pub samples: u64,
     /// Samples ignored because [`MAX_OBJECTS`] addresses were already tracked.
     pub untracked: u64,
+    /// Every thread that was sampled at least once, on any object.
+    pub threads: HashSet<u32>,
     /// State of the generator that picks which costs to keep.
     random: u64,
     /// Addresses that passed the hot thresholds since [`Tables::take_heated`] last ran.
@@ -139,6 +141,7 @@ impl Tables {
     /// Adds one sample to its object's row.
     pub fn add(&mut self, sample: &Sample) {
         self.samples += 1;
+        self.threads.insert(sample.tid);
         let tracked = self.objects.len();
         let stats = match self.objects.get_mut(&sample.obj) {
             Some(stats) => stats,
@@ -288,6 +291,7 @@ mod tests {
         let two = tables.object(2).unwrap();
         assert_eq!((two.samples, two.cycles, two.median_cycles()), (1, 50, 50));
         assert_eq!((tables.samples, tables.untracked, tables.len()), (4, 0, 2));
+        assert_eq!(tables.threads, HashSet::from([10, 11]));
         assert!(tables.object(3).is_none());
     }
 

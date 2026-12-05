@@ -85,6 +85,8 @@ pub struct Snapshot {
     pub untracked: u64,
     /// How many object addresses are tracked.
     pub tracked: usize,
+    /// How many distinct threads were sampled at least once.
+    pub threads: usize,
     /// The most sampled objects, most first.
     pub objects: Vec<ObjectRow>,
 }
@@ -354,6 +356,7 @@ pub fn snapshot(limit: usize) -> Snapshot {
         dropped,
         untracked: tables.untracked,
         tracked: tables.len(),
+        threads: tables.threads.len(),
         objects,
     }
 }

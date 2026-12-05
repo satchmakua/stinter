@@ -178,6 +178,7 @@ mod tap_module {
         result.set_item("dropped", seen.dropped)?;
         result.set_item("untracked", seen.untracked)?;
         result.set_item("tracked", seen.tracked)?;
+        result.set_item("threads", seen.threads)?;
         result.set_item("objects", objects)?;
         Ok(result)
     }
