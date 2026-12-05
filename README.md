@@ -32,10 +32,11 @@ into the free-threaded environment.
 
 **Status:** early, 2026-12-04. `stinter doctor` checks the interpreter, the two reproducers are
 in [`bench/`](bench/), and `stinter curve` measures how a program scales. The sampler works on
-Linux x86-64: it patches the interpreter, samples 1 call in 64 and counts them per object
-address, and on the reproducer for CPython issue 159157 its three hottest addresses are the
-shared partial's function, arguments and keywords. Turning addresses into names, and the report
-above, come next; [ROADMAP.md](ROADMAP.md) has the order.
+Linux x86-64: it patches the interpreter, samples 1 call in 64, keeps the most sampled objects
+alive, and names them when the program ends. On the reproducer for CPython issue 159157 it
+comes back with the partial bound to the global `SHARED`, the line that calls it, and
+`partial_vectorcall`. The `stinter run` command and the report above come next;
+[ROADMAP.md](ROADMAP.md) has the order.
 
 ---
 

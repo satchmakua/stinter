@@ -1,10 +1,17 @@
-//! Finds interpreter functions by name and reads their first instructions.
+//! Finds interpreter functions by name, reads their first instructions, and names the
+//! function an address belongs to.
 //!
 //! The tap hooks functions the interpreter exports (DESIGN.md §6.6). Before it can
-//! patch one it has to find it and look at the machine code it starts with; this
-//! module does both and changes nothing.
+//! patch one it has to find it and look at the machine code it starts with. Going the
+//! other way, a sampled call's return address becomes the name of the C function that
+//! dropped the reference (DESIGN.md §4.4). Nothing here changes the process.
 
-use std::ffi::CString;
+use std::collections::HashMap;
+use std::ffi::{CStr, CString};
+use std::fs;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+
+use object::{Object, ObjectSymbol, SymbolKind};
 
 /// The most bytes [`entry_bytes`] reads from the start of a function.
 pub const MAX_ENTRY_BYTES: usize = 64;
@@ -126,9 +133,205 @@ pub fn symbol_size(address: usize) -> Option<usize> {
     (size > 0).then_some(size)
 }
 
+/// One function in a file's symbol table: where it starts, its length, its name.
+type Function = (u64, u64, String);
+
+/// A loaded file that holds some address.
+struct Module {
+    /// What the loader added to the file's own addresses when it mapped it.
+    bias: usize,
+    /// The file to read the symbol table from.
+    path: String,
+}
+
+/// What [`find_module`] hands to its callback.
+struct Search {
+    address: usize,
+    found: Option<Module>,
+}
+
+/// `dl_iterate_phdr`'s callback: stops at the loaded object with `address` in one of
+/// its mapped segments.
+unsafe extern "C" fn visit_module(
+    info: *mut libc::dl_phdr_info,
+    _size: libc::size_t,
+    data: *mut libc::c_void,
+) -> libc::c_int {
+    // SAFETY: the loader passes a valid `info` for the duration of the call, and `data`
+    // is the `Search` that `find_module` passed in, which outlives the iteration.
+    let (info, search) = unsafe { (&*info, &mut *data.cast::<Search>()) };
+    if info.dlpi_phdr.is_null() {
+        return 0;
+    }
+    // SAFETY: the loader's program header table has `dlpi_phnum` entries.
+    let headers = unsafe { std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum.into()) };
+    let bias = info.dlpi_addr as usize;
+    let holds = headers.iter().any(|header| {
+        let start = bias.wrapping_add(header.p_vaddr as usize);
+        header.p_type == libc::PT_LOAD
+            && (start..start.wrapping_add(header.p_memsz as usize)).contains(&search.address)
+    });
+    if !holds {
+        return 0;
+    }
+    let name = if info.dlpi_name.is_null() {
+        String::new()
+    } else {
+        // SAFETY: a non-null `dlpi_name` is a NUL-terminated string the loader owns.
+        unsafe { CStr::from_ptr(info.dlpi_name) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    search.found = Some(Module {
+        bias,
+        // The loader gives the program itself an empty name.
+        path: if name.is_empty() {
+            "/proc/self/exe".into()
+        } else {
+            name
+        },
+    });
+    1
+}
+
+/// Finds the loaded file whose mapped segments hold `address`.
+fn find_module(address: usize) -> Option<Module> {
+    let mut search = Search {
+        address,
+        found: None,
+    };
+    // SAFETY: the callback only reads what the loader hands it and writes to `search`,
+    // which lives until the call returns.
+    unsafe { libc::dl_iterate_phdr(Some(visit_module), (&raw mut search).cast()) };
+    search.found
+}
+
+/// Reads every function out of a file's symbol tables, sorted by address.
+///
+/// The full table (`.symtab`) names the file's private functions too; a stripped file
+/// has only its exported ones (`.dynsym`). A file that can't be read gives none.
+fn read_functions(path: &str) -> Vec<Function> {
+    let Ok(bytes) = fs::read(path) else {
+        return Vec::new();
+    };
+    let Ok(file) = object::File::parse(&*bytes) else {
+        return Vec::new();
+    };
+    let mut functions: Vec<Function> = file
+        .symbols()
+        .chain(file.dynamic_symbols())
+        .filter(|symbol| symbol.kind() == SymbolKind::Text && symbol.size() > 0)
+        .filter_map(|symbol| Some((symbol.address(), symbol.size(), symbol.name().ok()?.into())))
+        .collect();
+    // Where two names share an address, keep the one a person would write: fewer
+    // leading underscores, then the shorter.
+    functions.sort_unstable_by(|a, b| {
+        let underscores = |name: &str| name.len() - name.trim_start_matches('_').len();
+        (a.0, underscores(&a.2), a.2.len(), &a.2).cmp(&(b.0, underscores(&b.2), b.2.len(), &b.2))
+    });
+    functions.dedup_by_key(|function| function.0);
+    functions
+}
+
+/// The function among `functions` (sorted by address) that holds `address`.
+fn lookup(functions: &[Function], address: u64) -> Option<&str> {
+    let after = functions.partition_point(|function| function.0 <= address);
+    let (start, size, name) = functions.get(after.checked_sub(1)?)?;
+    (address - start < *size).then_some(name.as_str())
+}
+
+/// A symbol's name as its author wrote it: without the suffixes compilers and binary
+/// optimisers add for the parts they split off (`.cold`, `.warm`, `.part.0`,
+/// `.constprop.0`, `.isra.0`).
+fn plain_name(symbol: &str) -> &str {
+    match symbol.find('.') {
+        Some(dot) if dot > 0 => &symbol[..dot],
+        _ => symbol,
+    }
+}
+
+/// Every file's functions, read once.
+static FUNCTIONS: LazyLock<Mutex<HashMap<String, Arc<Vec<Function>>>>> =
+    LazyLock::new(Mutex::default);
+
+/// Names the function whose machine code holds `address`.
+///
+/// Reads the symbol table of the file the address was loaded from, the interpreter's
+/// private functions included, so a return address inside `partial_vectorcall` gives
+/// `"partial_vectorcall"`. The first lookup in a file reads the whole file; call this
+/// when writing a report, never while the program is being sampled.
+///
+/// Returns `None` when the address isn't in a loaded file, or no function there
+/// covers it.
+///
+/// # Examples
+///
+/// ```
+/// use stinter_tap::symbols::{function_at, symbol_address};
+///
+/// let inside_getpid = symbol_address("getpid").unwrap() + 1;
+/// assert!(function_at(inside_getpid).unwrap().ends_with("getpid"));
+/// assert!(function_at(8).is_none());
+/// ```
+#[must_use]
+pub fn function_at(address: usize) -> Option<String> {
+    let module = find_module(address)?;
+    let functions = {
+        let mut cache = FUNCTIONS.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            cache
+                .entry(module.path.clone())
+                .or_insert_with(|| Arc::new(read_functions(&module.path))),
+        )
+    };
+    let in_file = address.checked_sub(module.bias)? as u64;
+    lookup(&functions, in_file).map(|name| plain_name(name).to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lookup_finds_the_function_that_covers_an_address() {
+        let functions = [
+            (0x100, 0x20, String::from("first")),
+            (0x200, 0x10, String::from("second")),
+        ];
+        assert_eq!(lookup(&functions, 0x100), Some("first"));
+        assert_eq!(lookup(&functions, 0x11f), Some("first"));
+        // Past the end of one function and before the next: nobody's.
+        assert_eq!(lookup(&functions, 0x120), None);
+        assert_eq!(lookup(&functions, 0x20f), Some("second"));
+        assert_eq!(lookup(&functions, 0xff), None);
+        assert_eq!(lookup(&[], 0x100), None);
+    }
+
+    #[test]
+    fn plain_name_drops_what_the_compiler_added() {
+        for (symbol, plain) in [
+            ("partial_vectorcall", "partial_vectorcall"),
+            ("partial_vectorcall.cold", "partial_vectorcall"),
+            ("partial_vectorcall.warm", "partial_vectorcall"),
+            (
+                "_PyEval_EvalFrameDefault.part.0.constprop.0",
+                "_PyEval_EvalFrameDefault",
+            ),
+            (".hidden", ".hidden"),
+        ] {
+            assert_eq!(plain_name(symbol), plain);
+        }
+    }
+
+    #[test]
+    fn names_this_test_binary_s_own_functions_and_libc_s() {
+        // A private function of the test binary: found through its full symbol table.
+        let here = function_at(lookup as *const () as usize + 4).unwrap();
+        assert!(here.contains("lookup"), "{here}");
+        let malloc = function_at(symbol_address("malloc").unwrap() + 1).unwrap();
+        assert!(malloc.ends_with("malloc"), "{malloc}");
+        assert_eq!(function_at(8), None);
+    }
 
     #[test]
     fn finds_a_symbol_libc_exports() {

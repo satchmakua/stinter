@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use crate::collector::{Site, Tables};
 use crate::hook::{self, State};
+use crate::hot::HotList;
 use crate::offsets::{Layout, TABLE_BYTES};
 use crate::patch::install::{Patch, Prepared};
 use crate::ring::{CAPACITY, MAX_RINGS, Pool};
@@ -51,8 +52,22 @@ pub struct ObjectRow {
     pub windows: u64,
     /// Of those, the windows in which two or more threads were sampled on it.
     pub overlap_windows: u64,
-    /// Where the calls came from, with the sampled calls from each, most first.
-    pub sites: Vec<(Site, u64)>,
+    /// Whether two samples of this address saw different types, so it stood for more
+    /// than one object over the run.
+    pub reused: bool,
+    /// Where the calls came from, most first.
+    pub sites: Vec<SiteRow>,
+}
+
+/// One call site in an [`ObjectRow`].
+#[derive(Debug, Clone, Copy)]
+pub struct SiteRow {
+    /// The code object, the instruction's offset in its bytecode, and the C caller.
+    pub site: Site,
+    /// Sampled calls from this site.
+    pub samples: u64,
+    /// How many distinct threads made them.
+    pub threads: u32,
 }
 
 /// What the tap has seen so far.
@@ -92,6 +107,9 @@ enum Stage {
 static STAGE: Mutex<Stage> = Mutex::new(Stage::Never);
 static TABLES: LazyLock<Mutex<Tables>> = LazyLock::new(Mutex::default);
 
+/// Whether the collector puts addresses on the hot list. Off with `--no-pin`.
+static PINNING: AtomicBool = AtomicBool::new(true);
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic elsewhere doesn't make the numbers wrong; keep serving them.
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -109,8 +127,9 @@ fn is_alive(tid: u32) -> bool {
     result == 0
 }
 
-/// Moves every unread sample into the tables, as one window.
-fn drain(pool: &Pool) {
+/// Moves every unread sample into the tables, as one window, and puts the addresses
+/// that just became hot on the hot list.
+fn drain(pool: &Pool, hot: &HotList) {
     let mut tables = lock(&TABLES);
     tables.begin_window();
     for ring in pool.rings() {
@@ -118,20 +137,26 @@ fn drain(pool: &Pool) {
         // collector while it runs, then `stop` after joining it.
         unsafe { ring.drain(|sample| tables.add(sample)) };
     }
+    let heated = tables.take_heated();
+    if PINNING.load(Ordering::Relaxed) {
+        for address in heated {
+            hot.insert(address as usize);
+        }
+    }
 }
 
 /// The collector thread: drain every window until told to stop, then once more.
-fn collect(pool: &Pool, stop: &AtomicBool) {
+fn collect(state: &State, stop: &AtomicBool) {
     let mut drains = 0;
     while !stop.load(Ordering::Relaxed) {
         thread::sleep(WINDOW);
-        drain(pool);
+        drain(&state.pool, &state.hot);
         drains += 1;
         if drains % DRAINS_PER_SWEEP == 0 {
-            pool.release_dead(is_alive);
+            state.pool.release_dead(is_alive);
         }
     }
-    drain(pool);
+    drain(&state.pool, &state.hot);
 }
 
 /// Runs in the child after `fork`: the child has no collector thread, so it records
@@ -143,13 +168,15 @@ extern "C" fn in_forked_child() {
 /// Starts sampling calls to `_Py_DecRefShared`, 1 in `rate`.
 ///
 /// Must be called while the process has one thread, before the program starts its own.
+/// With `pin`, objects sampled often from several threads are kept alive until
+/// [`take_pinned`] hands them over (DESIGN.md §4.4).
 ///
 /// # Errors
 ///
 /// A sentence saying why the tap can't start: it already ran in this process, another
 /// thread exists, an interpreter internal isn't where it is expected, or the entry
 /// can't be patched. Nothing in the process is changed in that case.
-pub fn start(rate: u32) -> Result<(), String> {
+pub fn start(rate: u32, pin: bool) -> Result<(), String> {
     let mut stage = lock(&STAGE);
     if !matches!(*stage, Stage::Never) {
         return Err("the tap has already been started once in this process".into());
@@ -176,6 +203,7 @@ pub fn start(rate: u32) -> Result<(), String> {
         .ok_or_else(|| format!("the size of {HOOK_TARGET} isn't in the symbol table"))?;
     let thread_state = symbol_address("PyThreadState_GetUnchecked")
         .ok_or_else(|| missing("PyThreadState_GetUnchecked"))?;
+    let code_type = symbol_address("PyCode_Type").ok_or_else(|| missing("PyCode_Type"))?;
     let runtime = symbol_address("_PyRuntime").ok_or_else(|| missing("_PyRuntime"))?;
     // SAFETY: `_PyRuntime` is the interpreter's runtime state, a static far larger than
     // the table at its start, readable for the life of the process.
@@ -195,9 +223,12 @@ pub fn start(rate: u32) -> Result<(), String> {
         thread_state: unsafe {
             std::mem::transmute::<usize, extern "C" fn() -> *mut u8>(thread_state)
         },
+        code_type: code_type as u64,
+        hot: HotList::new(),
         pool,
         countdowns: hook::countdowns(rate),
     };
+    PINNING.store(pin, Ordering::Relaxed);
     hook::arm(state, prepared.original())
         .map_err(|_| String::from("the hook was already armed in this process"))?;
     // SAFETY: this is the only thread (checked above), so nothing else can be running
@@ -216,7 +247,7 @@ pub fn start(rate: u32) -> Result<(), String> {
             .name("stinter-collector".into())
             .spawn(move || {
                 if let Some(state) = hook::state() {
-                    collect(&state.pool, &stop);
+                    collect(state, &stop);
                 }
             })
             .map_err(|problem| {
@@ -254,10 +285,21 @@ pub fn stop() -> bool {
     let _ = collector.join();
     // Samples written between the collector's last drain and now.
     if let Some(state) = hook::state() {
-        drain(&state.pool);
+        drain(&state.pool, &state.hot);
     }
     *stage = Stage::Stopped { rate, _patch };
     true
+}
+
+/// Hands over the address of every object pinned since the last call.
+///
+/// Each address comes with the one reference the pin took: the caller owns it now, and
+/// must turn the address into an owned object or release the reference. An object
+/// pinned by a sampled call still in flight when this runs is handed over by the next
+/// call; if there is none, it simply stays alive until the process ends.
+#[must_use]
+pub fn take_pinned() -> Vec<usize> {
+    hook::state().map_or_else(Vec::new, |state| state.hot.take_pinned())
 }
 
 /// Returns what the tap has seen so far: totals, and the `limit` most sampled objects.
@@ -279,9 +321,18 @@ pub fn snapshot(limit: usize) -> Snapshot {
             let mut sites: Vec<_> = stats
                 .sites
                 .iter()
-                .map(|(&site, &count)| (site, count))
+                .map(|(&site, at_site)| SiteRow {
+                    site,
+                    samples: at_site.count,
+                    threads: at_site.thread_count(),
+                })
                 .collect();
-            sites.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.instr.cmp(&b.0.instr)));
+            sites.sort_unstable_by(|a, b| {
+                b.samples
+                    .cmp(&a.samples)
+                    .then(a.site.instr.cmp(&b.site.instr))
+                    .then(a.site.caller.cmp(&b.site.caller))
+            });
             ObjectRow {
                 address,
                 ty: stats.ty,
@@ -291,6 +342,7 @@ pub fn snapshot(limit: usize) -> Snapshot {
                 median_cycles: stats.median_cycles(),
                 windows: stats.windows,
                 overlap_windows: stats.overlap_windows,
+                reused: stats.reused,
                 sites,
             }
         })
@@ -313,7 +365,7 @@ mod tests {
     #[test]
     fn outside_python_the_tap_refuses_and_changes_nothing() {
         // The test binary has several threads and no interpreter: either is a refusal.
-        let reason = start(DEFAULT_RATE).unwrap_err();
+        let reason = start(DEFAULT_RATE, true).unwrap_err();
         assert!(
             reason.contains("threads are already running") || reason.contains("doesn't export"),
             "{reason}"
@@ -321,13 +373,14 @@ mod tests {
         assert!(!stop());
         let snapshot = snapshot(10);
         assert_eq!((snapshot.rate, snapshot.running), (0, false));
+        assert!(take_pinned().is_empty());
     }
 
     #[test]
     fn a_rate_out_of_range_is_refused() {
         for rate in [0, MAX_RATE + 1] {
             assert!(
-                start(rate)
+                start(rate, true)
                     .unwrap_err()
                     .contains("sampling rate must be between")
             );

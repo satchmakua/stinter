@@ -23,6 +23,7 @@ extension = ["dep:pyo3"]
 [dependencies]
 pyo3 = { workspace = true, optional = true }
 libc.workspace = true
+object.workspace = true
 
 [target.'cfg(target_arch = "x86_64")'.dependencies]
 iced-x86.workspace = true

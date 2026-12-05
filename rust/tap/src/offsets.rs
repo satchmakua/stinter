@@ -22,11 +22,24 @@ pub const TABLE_BYTES: usize = 512;
 /// looking it up. The table has to agree.
 pub const OB_TYPE: u64 = 24;
 
+/// `ob_ref_shared`'s offset in the free-threaded object header: the atomic word a
+/// thread that doesn't own the object adds to and takes from
+/// ([object.h](https://github.com/python/cpython/blob/3.15/Include/object.h)).
+pub const OB_REF_SHARED: usize = 16;
+
+/// One reference in `ob_ref_shared`: the count sits above two flag bits
+/// (`_Py_REF_SHARED_SHIFT` in
+/// [refcount.h](https://github.com/python/cpython/blob/3.15/Include/refcount.h)).
+pub const ONE_SHARED_REFERENCE: isize = 1 << 2;
+
 /// Where the fields this module needs sit inside the table, for one minor version.
 struct Positions {
     current_frame: usize,
+    previous: usize,
     executable: usize,
     instr_ptr: usize,
+    tlbc_index: usize,
+    co_tlbc: usize,
     ob_type: usize,
 }
 
@@ -35,8 +48,11 @@ struct Positions {
 /// and checked against a running 3.14.10.
 const CPYTHON_3_14: Positions = Positions {
     current_frame: 208,
+    previous: 256,
     executable: 264,
     instr_ptr: 272,
+    tlbc_index: 304,
+    co_tlbc: 392,
     ob_type: 408,
 };
 
@@ -45,8 +61,11 @@ const CPYTHON_3_14: Positions = Positions {
 /// and checked against a running 3.15.2.
 const CPYTHON_3_15: Positions = Positions {
     current_frame: 208,
+    previous: 320,
     executable: 328,
     instr_ptr: 336,
+    tlbc_index: 368,
+    co_tlbc: 456,
     ob_type: 472,
 };
 
@@ -55,10 +74,17 @@ const CPYTHON_3_15: Positions = Positions {
 pub struct Layout {
     /// `current_frame` in the thread state.
     pub current_frame: usize,
+    /// `previous` in a frame: the frame that called it.
+    pub previous: usize,
     /// `f_executable` (the code object, as a tagged reference) in a frame.
     pub executable: usize,
     /// `instr_ptr` in a frame.
     pub instr_ptr: usize,
+    /// `tlbc_index` in a frame: which of the code object's per-thread copies of its
+    /// bytecode the frame is running. A 32-bit integer.
+    pub tlbc_index: usize,
+    /// `co_tlbc` in a code object: the array of those copies.
+    pub co_tlbc: usize,
 }
 
 /// Why the interpreter's table can't be used.
@@ -168,8 +194,11 @@ impl Layout {
         };
         Ok(Self {
             current_frame: field("current_frame", positions.current_frame)?,
+            previous: field("previous", positions.previous)?,
             executable: field("f_executable", positions.executable)?,
             instr_ptr: field("instr_ptr", positions.instr_ptr)?,
+            tlbc_index: field("tlbc_index", positions.tlbc_index)?,
+            co_tlbc: field("co_tlbc", positions.co_tlbc)?,
         })
     }
 }
@@ -191,12 +220,31 @@ mod tests {
     }
 
     // The values a running 3.15.2 and 3.14.10 report at the positions above.
-    const REAL_3_15_2: [(usize, u64); 4] = [(208, 72), (328, 0), (336, 56), (472, 24)];
-    const REAL_3_14_10: [(usize, u64); 4] = [(208, 72), (264, 0), (272, 56), (408, 24)];
+    const REAL_3_15_2: [(usize, u64); 7] = [
+        (208, 72),
+        (320, 8),
+        (328, 0),
+        (336, 56),
+        (368, 72),
+        (456, 224),
+        (472, 24),
+    ];
+    const REAL_3_14_10: [(usize, u64); 7] = [
+        (208, 72),
+        (256, 8),
+        (264, 0),
+        (272, 56),
+        (304, 72),
+        (392, 224),
+        (408, 24),
+    ];
     const EXPECTED: Layout = Layout {
         current_frame: 72,
+        previous: 8,
         executable: 0,
         instr_ptr: 56,
+        tlbc_index: 72,
+        co_tlbc: 224,
     };
 
     #[test]

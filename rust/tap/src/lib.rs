@@ -23,6 +23,7 @@ compile_error!(
 pub mod collector;
 #[cfg(target_arch = "x86_64")]
 pub mod hook;
+pub mod hot;
 pub mod offsets;
 pub mod patch;
 pub mod ring;
@@ -62,15 +63,76 @@ mod tap_module {
     #[pymodule_export]
     const MAX_ENTRY_BYTES: usize = symbols::MAX_ENTRY_BYTES;
 
+    /// Names the C function whose machine code holds `address`, or `None`.
+    ///
+    /// See [`symbols::function_at`].
+    #[pyfunction]
+    fn function_at(address: usize) -> Option<String> {
+        symbols::function_at(address)
+    }
+
+    /// Checks that an object's shared reference count is where the tap adds to it.
+    ///
+    /// Takes one reference to a fresh object the way the pin does and asks the
+    /// interpreter whether it counted one more (DESIGN.md §6.6).
+    #[cfg(target_arch = "x86_64")]
+    fn shared_count_is_where_expected(py: Python<'_>) -> bool {
+        use std::sync::atomic::{AtomicIsize, Ordering};
+
+        use crate::offsets::{OB_REF_SHARED, ONE_SHARED_REFERENCE};
+
+        let probe = PyList::empty(py);
+        let object = probe.as_ptr();
+        // SAFETY: `probe` is a live object this thread holds a reference to, and the
+        // word at `OB_REF_SHARED` is inside every free-threaded object's header. If it
+        // is the shared count, the interpreter sees one reference more; either way the
+        // same amount is taken straight back, before anything else can see the object.
+        unsafe {
+            let shared = &*object.byte_add(OB_REF_SHARED).cast::<AtomicIsize>();
+            let before = pyo3::ffi::Py_REFCNT(object);
+            shared.fetch_add(ONE_SHARED_REFERENCE, Ordering::SeqCst);
+            let after = pyo3::ffi::Py_REFCNT(object);
+            shared.fetch_sub(ONE_SHARED_REFERENCE, Ordering::SeqCst);
+            after == before + 1 && pyo3::ffi::Py_REFCNT(object) == before
+        }
+    }
+
     /// Starts sampling calls to `_Py_DecRefShared`, 1 in `rate`.
     ///
-    /// Raises `RuntimeError` with the reason when the tap can't start; nothing in the
-    /// process is changed then. See [`crate::tap::start`].
+    /// With `pin`, objects sampled often from several threads are kept alive until
+    /// `take_pinned` hands them over. Raises `RuntimeError` with the reason when the
+    /// tap can't start; nothing in the process is changed then. See
+    /// [`crate::tap::start`].
     #[cfg(target_arch = "x86_64")]
     #[pyfunction]
-    #[pyo3(signature = (rate = crate::tap::DEFAULT_RATE))]
-    fn start(rate: u32) -> PyResult<()> {
-        crate::tap::start(rate).map_err(pyo3::exceptions::PyRuntimeError::new_err)
+    #[pyo3(signature = (rate = crate::tap::DEFAULT_RATE, pin = true))]
+    fn start(py: Python<'_>, rate: u32, pin: bool) -> PyResult<()> {
+        if !shared_count_is_where_expected(py) {
+            return Err(pyo3::exceptions::PyRuntimeError::new_err(
+                "an object's shared reference count isn't where this interpreter's \
+                 header should have it",
+            ));
+        }
+        crate::tap::start(rate, pin).map_err(pyo3::exceptions::PyRuntimeError::new_err)
+    }
+
+    /// Returns the objects pinned since the last call, keyed by address.
+    ///
+    /// Each object arrives holding the one reference its pin took, so the address is
+    /// safe to trust: the object has been alive since it was sampled. See
+    /// [`crate::tap::take_pinned`].
+    #[cfg(target_arch = "x86_64")]
+    #[pyfunction]
+    fn take_pinned(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+        let pinned = PyDict::new(py);
+        for address in crate::tap::take_pinned() {
+            // SAFETY: the pin added one reference to the object at this address while a
+            // caller still held its own, and nobody has released it since, so the
+            // address is a live object and that reference is ours to hand to Python.
+            let object = unsafe { Bound::from_owned_ptr(py, address as *mut pyo3::ffi::PyObject) };
+            pinned.set_item(address, object)?;
+        }
+        Ok(pinned)
     }
 
     /// Stops recording. Returns whether the tap was running. See [`crate::tap::stop`].
@@ -92,8 +154,9 @@ mod tap_module {
         let objects = PyList::empty(py);
         for row in &seen.objects {
             let sites = PyList::empty(py);
-            for (site, count) in &row.sites {
-                sites.append((site.code, site.instr, site.caller, *count))?;
+            for at in &row.sites {
+                let offset = (at.site.instr != crate::hook::NO_OFFSET).then_some(at.site.instr);
+                sites.append((at.site.code, offset, at.site.caller, at.samples, at.threads))?;
             }
             let object = PyDict::new(py);
             object.set_item("address", row.address)?;
@@ -104,6 +167,7 @@ mod tap_module {
             object.set_item("median_cycles", row.median_cycles)?;
             object.set_item("windows", row.windows)?;
             object.set_item("overlap_windows", row.overlap_windows)?;
+            object.set_item("reused", row.reused)?;
             object.set_item("sites", sites)?;
             objects.append(object)?;
         }

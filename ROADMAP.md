@@ -67,11 +67,17 @@ short for `uv run python -m stinter`.
   threads in 119 of 119 windows), and nothing else passed 50. On 3.14.10, where R1 scales, the
   same run took 20 samples; R2 is sampled on both versions.
 
-- [ ] **M0.4 — Pinning and resolution.** The hot list and pinning, then at exit: type, holder
+- [x] **M0.4 — Pinning and resolution.** The hot list and pinning, then at exit: type, holder
   (module global), the lines that touch the object, the C caller (DESIGN.md §4.4).
   **Test:** on R1 the resolver returns `functools.partial`, the global `SHARED`, the worker
   loop's call line and `partial_vectorcall`, without touching any pointer it doesn't hold a
   reference to.
+  Passed 2026-12-04 on WSL2 (CPython 3.15.2): after 1 second of R1 at 8 threads the tap had
+  pinned 3 objects, and the resolver returned `functools.partial(<function f>, 1)`, held by
+  the global `SHARED` set at `r1_partial.py` line 34, its `.func`, `.args` and `.keywords`
+  listed under it, touched at line 54 (`SHARED()`, 8 threads, every sample) inside
+  `partial_vectorcall`. Resolving took 0.12 seconds. On R2 it names the container bound to
+  `CONTAINER`, the singleton under its cache entry, and `Scope.APP`, on 3.14.10 too.
 
 - [ ] **M0.5 — `stinter run` and the text report.** The report in DESIGN.md §6.2's wording,
   including the "nothing found" wording.

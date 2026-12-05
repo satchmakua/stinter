@@ -1,0 +1,413 @@
+"""Turning addresses into names: the pure parts as tables, then the real thing on R1 and R2."""
+
+import dis
+import functools
+import json
+import platform
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+from stinter import resolve
+from stinter.interpreter import current, refusal
+
+BENCH = Path(__file__).parent.parent / "bench"
+
+needs_the_tap = pytest.mark.skipif(
+    refusal(current()) is not None or platform.machine() != "x86_64",
+    reason="needs free-threaded CPython 3.14 or 3.15 on Linux x86-64 with the GIL off",
+)
+
+
+def f(x: int) -> int:
+    return x
+
+
+class Plain:
+    def __init__(self, held: object) -> None:
+        self.held = held
+
+
+class Slotted:
+    __slots__ = ("held", "unset")
+
+    def __init__(self, held: object) -> None:
+        self.held = held
+
+
+class Broken:
+    def __repr__(self) -> str:
+        raise RuntimeError("no")
+
+
+class Outer:
+    class Inner:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("kind", "name"),
+    [
+        (dict, "dict"),
+        (functools.partial, "functools.partial"),
+        (Outer.Inner, f"{__name__}.Outer.Inner"),
+    ],
+)
+def test_type_name_reads_the_way_a_person_writes_it(kind: type, name: str) -> None:
+    assert resolve.type_name(kind) == name
+
+
+def test_look_is_short_and_leaves_addresses_out() -> None:
+    assert resolve.look(functools.partial(f, 1)) == "functools.partial(<function f>, 1)"
+    assert resolve.look((1,)) == "(1,)"
+    assert resolve.look({}) == "{}"
+
+    long = resolve.look("x" * 500)
+    assert len(long) == resolve.LOOK_LIMIT
+    assert long.endswith("...")
+
+    # A million items never get printed, and a repr that raises doesn't stop the report.
+    assert len(resolve.look(list(range(1_000_000)))) <= resolve.LOOK_LIMIT
+    assert "Broken" in resolve.look(Broken())
+
+
+MODULE_SOURCE = """\
+import os
+SHARED = object()
+
+def rebind():
+    global SHARED
+    SHARED = None
+
+class Holder:
+    SHARED = 3
+
+SHARED = 4
+"""
+
+
+def test_stores_finds_the_lines_that_bind_a_global() -> None:
+    code = compile(MODULE_SOURCE, "m.py", "exec")
+    # The module's own statements first, then the function's `global` assignment; the
+    # class attribute of the same name is not the global.
+    assert resolve.stores(code, "SHARED") == [2, 11, 6]
+    assert resolve.stores(code, "os") == [1]
+    assert resolve.stores(code, "rebind") == [4]
+    assert resolve.stores(code, "missing") == []
+
+
+def test_global_holders_names_the_module_the_global_and_its_line(tmp_path: Path) -> None:
+    thing = object()
+    source = tmp_path / "program.py"
+    source.write_text("import os\n\nSHARED = make()\n")
+    program = ModuleType("__main__")
+    program.__file__ = str(source)
+    program.SHARED = thing  # type: ignore[attr-defined]
+    library = ModuleType("alibrary")
+    library.alias = thing  # type: ignore[attr-defined]
+    library.other = object()  # type: ignore[attr-defined]
+    bystander = ModuleType("bystander")
+
+    holders = resolve.global_holders(
+        thing, {"bystander": bystander, "alibrary": library, "__main__": program}
+    )
+    assert holders == [
+        resolve.Holder(module="__main__", name="SHARED", file=str(source), line=3),
+        resolve.Holder(module="alibrary", name="alias", file=None, line=None),
+    ]
+    assert resolve.global_holders(object(), {"__main__": program}) == []
+
+
+def test_attribute_of_names_the_attribute_that_holds_an_object() -> None:
+    partial = functools.partial(f, 1)
+    assert resolve.attribute_of(partial, partial.func) == "func"
+    assert resolve.attribute_of(partial, partial.args) == "args"
+    assert resolve.attribute_of(partial, partial.keywords) == "keywords"
+
+    held = object()
+    assert resolve.attribute_of(Plain(held), held) == "held"
+    assert resolve.attribute_of(Slotted(held), held) == "held"
+    assert resolve.attribute_of(Plain(held), object()) is None
+    assert resolve.attribute_of([held], held) is None
+
+
+def test_parents_leaves_containers_and_namespaces_out() -> None:
+    held = object()
+    owner = Plain(held)
+    slotted = Slotted(held)
+    in_a_list = [held]
+    found = resolve.parents(held)
+    assert slotted in found
+    assert in_a_list not in found
+    assert all(not isinstance(parent, (dict, list, tuple)) for parent in found)
+    assert slotted not in resolve.parents(held, ignore=[id(slotted)])
+    del owner
+
+
+HERE = frozenset({("a.py", 30)})
+THERE = frozenset({("a.py", 99)})
+
+
+@pytest.mark.parametrize(
+    ("referrers", "lines", "expected"),
+    [
+        # R1: three sampled fields of one partial that was never sampled itself.
+        (
+            {1: [100], 2: [100], 3: [100]},
+            {1: HERE, 2: HERE, 3: HERE},
+            {100: [1, 2, 3]},
+        ),
+        # One sampled object under an unsampled one stays its own finding.
+        ({1: [100]}, {1: HERE}, {}),
+        # Two under one, but dropped at different lines: unrelated.
+        ({1: [100], 2: [100]}, {1: HERE, 2: THERE}, {}),
+        # A sampled object adopts the sampled object it refers to, at the same line.
+        ({2: [1]}, {1: HERE, 2: HERE}, {1: [2]}),
+        # ... and not one dropped somewhere else.
+        ({2: [1]}, {1: HERE, 2: THERE}, {}),
+        # Two candidates: the one that would adopt more wins, and each is adopted once.
+        (
+            {1: [100, 200], 2: [100, 200], 3: [200]},
+            {1: HERE, 2: HERE, 3: HERE},
+            {200: [1, 2, 3]},
+        ),
+        # Two sampled objects that refer to each other: one adopts, the other is adopted.
+        ({1: [2], 2: [1]}, {1: HERE, 2: HERE}, {2: [1]}),
+        ({}, {}, {}),
+    ],
+)
+def test_group(
+    referrers: dict[int, list[int]],
+    lines: dict[int, frozenset[tuple[str, int]]],
+    expected: dict[int, list[int]],
+) -> None:
+    assert resolve.group(referrers, lines) == expected
+
+
+def measured(text: str) -> int:
+    return len(text)
+
+
+def call_site() -> int:
+    return measured("abc")
+
+
+def test_touched_turns_call_sites_into_source_lines() -> None:
+    code = call_site.__code__
+    offset = next(
+        instruction.offset
+        for instruction in dis.get_instructions(call_site)
+        if instruction.opname.startswith("CALL")
+    )
+    sites: list[resolve.Site] = [
+        (id(code), offset, 0xCA11, 5, 2),
+        (id(code), offset, 0xCA12, 7, 3),
+        (0xDEAD, offset, 0xCA11, 100, 8),  # a code object that is gone
+        (id(code), None, 0xCA11, 100, 8),  # an instruction that couldn't be placed
+        (id(code), 10_000, 0xCA11, 100, 8),  # past the end of the bytecode
+    ]
+    found = resolve.touched(sites, {id(code): code}, lambda address: f"c_function_{address:x}")
+    assert found == (
+        resolve.Line(
+            file=__file__,
+            line=code.co_firstlineno + 1,
+            function="call_site",
+            text='measured("abc")',
+            caller="c_function_ca12",
+            samples=12,
+            threads=3,
+        ),
+    )
+    assert resolve.touched([], {}, lambda address: None) == ()
+
+
+def test_live_code_and_types_find_what_is_alive() -> None:
+    assert resolve.live_code()[id(call_site.__code__)] is call_site.__code__
+    types = resolve.live_types()
+    assert types[id(dict)] is dict
+    assert types[id(Slotted)] is Slotted
+
+
+def test_resolve_treats_only_pinned_addresses_as_objects() -> None:
+    # A snapshot whose one address was never pinned: it gets a type name, found by
+    # comparing numbers, and nothing at that address is ever looked at.
+    snapshot: Any = {
+        "objects": [
+            {
+                "address": 0x10,
+                "type": id(dict),
+                "samples": 500,
+                "threads": 4,
+                "cycles": 1000,
+                "median_cycles": 2,
+                "windows": 10,
+                "overlap_windows": 10,
+                "reused": False,
+                "sites": [],
+            },
+            {
+                "address": 0x20,
+                "type": id(dict),
+                "samples": 300,
+                "threads": 4,
+                "cycles": 1000,
+                "median_cycles": 2,
+                "windows": 10,
+                "overlap_windows": 10,
+                "reused": True,
+                "sites": [],
+            },
+        ]
+    }
+    resolution = resolve.resolve(snapshot, {}, name_function=lambda address: None, modules={})
+    assert resolution.objects == ()
+    assert resolution.unnamed == (
+        resolve.Unnamed(type_name="dict", lines=(), samples=500, threads=4),
+        resolve.Unnamed(type_name=None, lines=(), samples=300, threads=4),
+    )
+
+
+def test_resolve_names_a_pinned_object_and_drops_one_whose_type_changed() -> None:
+    shared = {"key": "value"}
+    snapshot: Any = {
+        "objects": [
+            {
+                "address": id(shared),
+                "type": id(dict),
+                "samples": 500,
+                "threads": 4,
+                "cycles": 1000,
+                "median_cycles": 2,
+                "windows": 10,
+                "overlap_windows": 9,
+                "reused": False,
+                "sites": [],
+            },
+        ]
+    }
+    program = ModuleType("__main__")
+    program.SHARED = shared  # type: ignore[attr-defined]
+    resolution = resolve.resolve(
+        snapshot, {id(shared): shared}, name_function=lambda address: None, modules={"m": program}
+    )
+    assert resolution.unnamed == ()
+    [found] = resolution.objects
+    assert (found.type_name, found.look) == ("dict", "{'key': 'value'}")
+    assert found.holders == (resolve.Holder(module="m", name="SHARED", file=None, line=None),)
+    assert (found.samples, found.threads, found.windows, found.overlap_windows) == (500, 4, 10, 9)
+    assert (
+        resolve.resolve(snapshot, {id(shared): shared}, looks=False, modules={}).objects[0].look
+        is None
+    )
+
+    # The samples saw another type at this address: the pinned object can't speak for them.
+    snapshot["objects"][0]["type"] = id(list)
+    resolution = resolve.resolve(snapshot, {id(shared): shared}, modules={})
+    assert resolution.objects == ()
+    assert resolution.unnamed[0].type_name == "list"
+
+
+# Runs a reproducer's shared mode under the tap, resolves what it saw, and prints it.
+RESOLVED = """
+import dataclasses, json, sys
+sys.path.insert(0, sys.argv[1])
+import _harness
+from stinter import _boot, resolve
+
+program = __import__(sys.argv[2])
+_boot.start()
+_harness.measure(getattr(program, sys.argv[3]), 8, 0.5)
+_boot.stop()
+pinned = _boot.take_pinned()
+resolution = resolve.resolve(_boot.snapshot(), pinned)
+print(json.dumps(dataclasses.asdict(resolution)))
+"""
+
+
+def resolved(program: str, worker: str) -> dict[str, Any]:
+    result = subprocess.run(
+        [sys.executable, "-c", RESOLVED, str(BENCH), program, worker],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    resolution: dict[str, Any] = json.loads(result.stdout)
+    return resolution
+
+
+def line_of(file: Path, text: str) -> int:
+    lines = file.read_text().splitlines()
+    return next(number for number, line in enumerate(lines, 1) if line.strip() == text)
+
+
+@needs_the_tap
+@pytest.mark.skipif(
+    sys.version_info < (3, 15),
+    reason="CPython issue 159157 is a 3.15 regression: on 3.14 R1 scales and nothing is shared",
+)
+def test_r1_resolves_to_the_partial_bound_to_shared() -> None:
+    source = BENCH / "r1_partial.py"
+    resolution = resolved("r1_partial", "call_shared")
+    first = resolution["objects"][0]
+
+    assert first["type_name"] == "functools.partial"
+    assert first["look"] == "functools.partial(<function f>, 1)"
+    assert first["holders"] == [
+        {
+            "module": "r1_partial",
+            "name": "SHARED",
+            "file": str(source),
+            "line": line_of(source, "SHARED = functools.partial(f, 1)"),
+        }
+    ]
+    # The samples were of its three fields; the partial itself never passes through
+    # the shared path.
+    assert {field["attribute"]: field["type_name"] for field in first["fields"]} == {
+        "func": "function",
+        "args": "tuple",
+        "keywords": "dict",
+    }
+    assert first["threads"] == 8
+    assert first["samples"] >= 600
+    assert first["overlap_windows"] >= 0.9 * first["windows"]
+
+    touched = first["lines"][0]
+    assert touched["file"] == str(source)
+    assert touched["line"] == line_of(source, "SHARED()")
+    assert touched["function"] == "call_shared"
+    assert touched["text"] == "SHARED()"
+    assert touched["caller"] == "partial_vectorcall"
+    assert touched["threads"] == 8
+    assert touched["samples"] >= 0.99 * first["samples"]
+
+    # Nothing else in the run is worth a name.
+    assert all(other["samples"] < 50 for other in resolution["objects"][1:])
+    assert all(other["samples"] < 50 for other in resolution["unnamed"])
+
+
+@needs_the_tap
+def test_r2_resolves_what_both_versions_share() -> None:
+    source = BENCH / "r2_modern_di.py"
+    resolution = resolved("r2_modern_di", "resolve_shared")
+    by_type = {found["type_name"]: found for found in resolution["objects"]}
+
+    # Which objects go through the shared path differs between 3.14 and 3.15; the
+    # container's scope and the provider do on both.
+    scope = by_type["modern_di.scope.Scope"]
+    assert scope["look"] == "<Scope.APP: 1>"
+    assert scope["threads"] == 8
+    assert scope["samples"] >= 1000
+    assert scope["lines"][0]["text"] == "container.scope == scope"
+    assert scope["lines"][0]["caller"] is not None
+
+    factory = by_type["modern_di.providers.factory.Factory"]
+    touched = factory["lines"][0]
+    assert touched["file"] == str(source)
+    assert touched["line"] == line_of(source, "CONTAINER.resolve(Service)")
+    assert touched["text"] == "CONTAINER.resolve(Service)"
+    assert touched["function"] == "resolve_shared"

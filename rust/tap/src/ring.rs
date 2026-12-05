@@ -20,7 +20,8 @@ pub struct Sample {
     pub ty: u64,
     /// The current Python frame's code object, or 0 outside Python code.
     pub code: u64,
-    /// That frame's instruction pointer (a bytecode address).
+    /// The offset of that frame's current instruction in its bytecode, in bytes, or
+    /// `u64::MAX` when it couldn't be worked out.
     pub instr: u64,
     /// The return address: which C function dropped the reference.
     pub caller: u64,

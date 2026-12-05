@@ -23,6 +23,9 @@ libc = "0.2"
 # Decodes and re-encodes the instructions the patch displaces (DESIGN.md §4.2). Only the
 # decoder, the block encoder and the flow-control tables: no formatter, no assembler.
 iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "block_encoder", "instr_info"] }
+# Reads the symbol table of the interpreter's own file, to name the C function a
+# sampled call came from (DESIGN.md §4.4). ELF only, reading only.
+object = { version = "0.41.0", default-features = false, features = ["read_core", "elf", "std"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"

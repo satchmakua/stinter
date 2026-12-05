@@ -19,9 +19,10 @@
 use std::arch::global_asm;
 use std::arch::x86_64::_rdtsc;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 
-use crate::offsets::{Layout, OB_TYPE};
+use crate::hot::HotList;
+use crate::offsets::{Layout, OB_REF_SHARED, OB_TYPE, ONE_SHARED_REFERENCE};
 use crate::ring::{Pool, Ring, Sample};
 
 /// How many countdown values [`State::countdowns`] holds. A power of two.
@@ -35,6 +36,16 @@ const NEVER: u64 = 1 << 62;
 /// already inside one (the original function freed something, which dropped another
 /// reference).
 const WHILE_BUSY: u64 = 16;
+
+/// How many frames up from the current one the sampled path looks for Python code.
+/// The current frame is sometimes the interpreter's own entry frame, which runs none.
+const FRAME_DEPTH: usize = 4;
+
+/// What [`Sample::instr`] holds when the instruction's offset couldn't be worked out.
+pub const NO_OFFSET: u64 = u64::MAX;
+
+/// The largest bytecode offset the sampled path believes. No code object comes close.
+const MAX_OFFSET: u64 = 1 << 28;
 
 /// This thread's words. The layout is fixed: the assembly decrements `countdown` at
 /// offset 0, and reserves 64 bytes.
@@ -61,6 +72,10 @@ pub struct State {
     pub layout: Layout,
     /// `PyThreadState_GetUnchecked`: this thread's Python thread state, or null.
     pub thread_state: extern "C" fn() -> *mut u8,
+    /// The address of `PyCode_Type`: what a code object's type pointer holds.
+    pub code_type: u64,
+    /// The addresses waiting to be pinned (DESIGN.md §4.4).
+    pub hot: HotList,
     /// The rings threads write their samples to.
     pub pool: Pool,
     /// Countdown lengths to draw from, spread so their average is the sampling rate.
@@ -206,9 +221,17 @@ fn next_random(slot: &mut ThreadSlot) -> u64 {
     slot.random.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
 
-/// Reads the current Python frame's code object and instruction pointer, or zeroes
-/// when this thread has no Python frame.
+/// Finds the Python code this thread is running: the code object's address and the
+/// offset of the current instruction in its bytecode, in bytes.
+///
+/// Returns zeroes when the thread runs no Python code. The offset is [`NO_OFFSET`] when
+/// the code object is known but its bytecode isn't where expected.
+///
+/// The offset is taken here, not at report time, because each thread runs its own copy
+/// of a code object's bytecode: the frame's instruction pointer means nothing without
+/// the address of that thread's copy, which can be gone by the time the program ends.
 fn current_frame(state: &State) -> (u64, u64) {
+    let layout = &state.layout;
     let thread = (state.thread_state)();
     if thread.is_null() {
         return (0, 0);
@@ -216,24 +239,60 @@ fn current_frame(state: &State) -> (u64, u64) {
     // SAFETY: a non-null thread state is this thread's own, alive for as long as the
     // thread runs interpreter code, and `current_frame` is a pointer-sized field inside
     // it at the offset the interpreter itself published.
-    let frame = unsafe {
-        thread
-            .add(state.layout.current_frame)
-            .cast::<*const u8>()
-            .read()
-    };
-    if frame.is_null() {
-        return (0, 0);
+    let mut frame = unsafe { thread.add(layout.current_frame).cast::<*const u8>().read() };
+    for _ in 0..FRAME_DEPTH {
+        if frame.is_null() {
+            break;
+        }
+        // SAFETY: a non-null frame reached from the thread state belongs to this
+        // thread's own frame stack, which only this thread pushes and pops, and the
+        // field is a word inside it at a published offset.
+        let executable = unsafe { frame.add(layout.executable).cast::<u64>().read() };
+        // The frame holds what it runs as a tagged reference: the low bits are flags.
+        let code = (executable & !0b111) as *const u8;
+        // SAFETY: a running frame owns a reference to what it executes, so a non-null
+        // `code` is a live object for as long as this thread is in the frame, and its
+        // type pointer is a word in the header. `previous` is a word in the frame.
+        let (ty, previous) = unsafe {
+            (
+                if code.is_null() {
+                    0
+                } else {
+                    code.add(OB_TYPE as usize).cast::<u64>().read()
+                },
+                frame.add(layout.previous).cast::<*const u8>().read(),
+            )
+        };
+        if ty != state.code_type || ty == 0 {
+            // An entry frame, or something else that isn't Python code: look further up.
+            frame = previous;
+            continue;
+        }
+        // SAFETY: `code` is a live code object (checked by its type just above), so
+        // `co_tlbc` is a pointer inside it at the published offset. The array it points
+        // to starts with its length, then one bytecode address per thread index;
+        // CPython frees a replaced array only after every running thread has moved on
+        // from it. The frame's `tlbc_index` and `instr_ptr` are fields of this
+        // thread's own frame.
+        let offset = unsafe {
+            let copies = code.add(layout.co_tlbc).cast::<*const u8>().read();
+            let index = frame.add(layout.tlbc_index).cast::<i32>().read();
+            let instr = frame.add(layout.instr_ptr).cast::<u64>().read();
+            if copies.is_null() || index < 0 || index as isize >= copies.cast::<isize>().read() {
+                NO_OFFSET
+            } else {
+                let base = copies.add(8 + 8 * index as usize).cast::<u64>().read();
+                let offset = instr.wrapping_sub(base);
+                if base != 0 && offset < MAX_OFFSET {
+                    offset
+                } else {
+                    NO_OFFSET
+                }
+            }
+        };
+        return (code as u64, offset);
     }
-    // SAFETY: a non-null current frame belongs to this thread's own frame stack, which
-    // only this thread pushes and pops; both fields are words inside it at published
-    // offsets. The values are recorded as numbers and never followed.
-    unsafe {
-        let executable = frame.add(state.layout.executable).cast::<u64>().read();
-        let instr = frame.add(state.layout.instr_ptr).cast::<u64>().read();
-        // The code object is held as a tagged reference: the low bits are flags.
-        (executable & !0b111, instr)
-    }
+    (0, 0)
 }
 
 /// The sampled path: record one call to the hooked function, and make that call.
@@ -280,6 +339,19 @@ extern "C" fn sample(object: *mut u8, caller: usize) -> u64 {
     // the header. The value is recorded as a number and never followed.
     let ty = unsafe { object.add(OB_TYPE as usize).cast::<u64>().read() };
     let (code, instr) = current_frame(state);
+    if state.hot.claim(object as usize) {
+        // The collector asked for this object to be kept alive, and this thread won
+        // the right to do it. Take one reference, the way `Py_INCREF` does for a thread
+        // that doesn't own the object: one atomic add to the shared count.
+        //
+        // SAFETY: the caller still holds the reference it is about to drop, so the
+        // object is alive, and `ob_ref_shared` is an atomic word at a fixed offset in
+        // its header that any thread may add to.
+        unsafe {
+            (*object.add(OB_REF_SHARED).cast::<AtomicIsize>())
+                .fetch_add(ONE_SHARED_REFERENCE, Ordering::SeqCst);
+        }
+    }
 
     // SAFETY: as above, reading the time stamp counter has no preconditions.
     let before = unsafe { _rdtsc() };
@@ -455,10 +527,15 @@ mod tests {
         let state = State {
             layout: Layout {
                 current_frame: 72,
+                previous: 8,
                 executable: 0,
                 instr_ptr: 56,
+                tlbc_index: 72,
+                co_tlbc: 224,
             },
             thread_state: no_thread_state,
+            code_type: 0,
+            hot: HotList::new(),
             pool: Pool::new(8, 1 << 16).unwrap(),
             countdowns: countdowns(RATE),
         };
@@ -490,6 +567,26 @@ mod tests {
             }
         });
         set_active(false);
+
+        // An address on the hot list is pinned by the next sampled call on it: one
+        // reference added to the word at offset 16, once.
+        let listed: [AtomicU64; 4] = [0xaaaa, 0xbbbb, 40, 0x7e57].map(AtomicU64::new);
+        let listed_address = listed.as_ptr() as usize;
+        assert!(state.hot.insert(listed_address));
+        set_active(true);
+        // A new thread: this one was told to stop counting while the hook was off.
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..100_000 {
+                    // The pin lands before the function runs, so the function sees it.
+                    let result = call(listed.as_ptr().cast());
+                    assert_eq!(result, expected(listed[2].load(Ordering::Relaxed)));
+                }
+            });
+        });
+        set_active(false);
+        assert_eq!(listed[2].load(Ordering::Relaxed), 44);
+        assert_eq!(state.hot.take_pinned(), [listed_address]);
 
         let mut tables = Tables::default();
         tables.begin_window();
@@ -526,12 +623,13 @@ mod tests {
                 .keys()
                 .all(|site| site.code == 0 && site.caller != 0)
         );
-        // Each thread's own object was seen by that thread alone.
+        // Each thread's own object was seen by that thread alone, and so was the
+        // listed one.
         let alone = tables
             .ranked()
             .iter()
             .filter(|(_, stats)| stats.threads.len() == 1)
             .count();
-        assert_eq!(alone, THREADS as usize);
+        assert_eq!(alone, THREADS as usize + 1);
     }
 }

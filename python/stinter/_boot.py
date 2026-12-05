@@ -68,7 +68,7 @@ def probe(name: str) -> Symbol:
     )
 
 
-def start(rate: int = DEFAULT_RATE) -> None:
+def start(rate: int = DEFAULT_RATE, *, pin: bool = True) -> None:
     """Start sampling the interpreter's shared reference-count decrements.
 
     Call it before the program starts any thread: the tap patches the interpreter only
@@ -76,6 +76,8 @@ def start(rate: int = DEFAULT_RATE) -> None:
 
     Args:
         rate: Sample 1 call in this many, on average.
+        pin: Keep the objects sampled most alive until `take_pinned`, so they can be
+            named (DESIGN.md §4.4).
 
     Raises:
         TapRefused: The tap can't start here. Nothing in the process was changed
@@ -85,7 +87,7 @@ def start(rate: int = DEFAULT_RATE) -> None:
     if begin is None:
         raise TapRefused("The tap can't patch this processor's machine code yet; x86-64 only.")
     try:
-        begin(rate)
+        begin(rate, pin)
     except RuntimeError as reason:
         message = str(reason)
         raise TapRefused(message[:1].upper() + message[1:] + ".") from None
@@ -99,6 +101,30 @@ def stop() -> bool:
     """
     end = getattr(_tap, "stop", None)
     return end() if end is not None else False
+
+
+def take_pinned() -> dict[int, object]:
+    """Return the objects the sampler pinned since the last call, keyed by address.
+
+    Returns:
+        The pinned objects. These are the only addresses in a snapshot that may be
+        treated as objects: the sampler has held a reference to each since it was
+        sampled (DESIGN.md §4.4).
+    """
+    take = getattr(_tap, "take_pinned", None)
+    return take() if take is not None else {}
+
+
+def function_at(address: int) -> str | None:
+    """Name the C function whose machine code holds an address.
+
+    Args:
+        address: A return address from a snapshot's call sites.
+
+    Returns:
+        The function's name, or None when the symbol tables don't cover the address.
+    """
+    return _tap.function_at(address)
 
 
 def snapshot(limit: int = 256) -> Snapshot:

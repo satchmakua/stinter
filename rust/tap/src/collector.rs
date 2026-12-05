@@ -7,7 +7,8 @@
 //!
 //! For each object address the tables keep the sampled calls, the threads, the cost in
 //! time stamp ticks, the windows it appeared in and how many of those had two or more
-//! threads on it, and where the calls came from (DESIGN.md §4.3).
+//! threads on it, and where the calls came from (DESIGN.md §4.3). They also say when an
+//! address has earned a place on the hot list (DESIGN.md §4.4).
 
 use std::collections::HashMap;
 
@@ -26,15 +27,43 @@ pub const MAX_COSTS: usize = 512;
 /// [`Tables::untracked`] and otherwise ignored.
 pub const MAX_OBJECTS: usize = 1 << 20;
 
+/// Sampled calls an address needs before it is worth pinning: `MIN_SAMPLES` in
+/// DESIGN.md §4.3, enough to trust its numbers.
+pub const HOT_SAMPLES: u64 = 200;
+
+/// Distinct threads an address needs before it is worth pinning.
+pub const HOT_THREADS: usize = 2;
+
+/// The most addresses ever reported as hot: the hot list's capacity.
+pub const MAX_HOT: usize = crate::hot::CAPACITY;
+
 /// Where a sampled call came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Site {
     /// The Python frame's code object, or 0.
     pub code: u64,
-    /// That frame's instruction pointer.
+    /// The offset of that frame's current instruction in its bytecode, in bytes.
     pub instr: u64,
     /// The C return address.
     pub caller: u64,
+}
+
+/// What one call site adds up to for one object.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SiteStats {
+    /// Sampled calls from this site.
+    pub count: u64,
+    /// Which threads made them: bit `n` stands for entry `n` of the object's
+    /// [`ObjectStats::threads`].
+    pub threads: [u64; MAX_THREADS / 64],
+}
+
+impl SiteStats {
+    /// How many distinct threads were sampled at this site.
+    #[must_use]
+    pub fn thread_count(&self) -> u32 {
+        self.threads.iter().map(|word| word.count_ones()).sum()
+    }
 }
 
 /// Everything known about one object address.
@@ -54,8 +83,13 @@ pub struct ObjectStats {
     pub windows: u64,
     /// Of those, the windows in which two or more threads were sampled on it.
     pub overlap_windows: u64,
-    /// Sampled calls per call site, at most [`MAX_SITES`] sites.
-    pub sites: HashMap<Site, u64>,
+    /// What each call site adds up to, at most [`MAX_SITES`] sites.
+    pub sites: HashMap<Site, SiteStats>,
+    /// Whether two samples of this address saw different types: the address was freed
+    /// and given to another object, so its numbers belong to more than one.
+    pub reused: bool,
+    /// Whether it has been reported as hot.
+    hot: bool,
     /// The window it was last sampled in, plus one; 0 means never.
     last_window: u64,
     /// The first thread sampled on it in that window.
@@ -89,6 +123,10 @@ pub struct Tables {
     pub untracked: u64,
     /// State of the generator that picks which costs to keep.
     random: u64,
+    /// Addresses that passed the hot thresholds since [`Tables::take_heated`] last ran.
+    heated: Vec<u64>,
+    /// How many addresses have ever been reported as hot.
+    hot: usize,
 }
 
 impl Tables {
@@ -110,11 +148,30 @@ impl Tables {
             }
             None => self.objects.entry(sample.obj).or_default(),
         };
+        if stats.samples > 0 && stats.ty != sample.ty {
+            stats.reused = true;
+        }
         stats.samples += 1;
         stats.ty = sample.ty;
         stats.cycles += u64::from(sample.cycles);
-        if !stats.threads.contains(&sample.tid) && stats.threads.len() < MAX_THREADS {
-            stats.threads.push(sample.tid);
+        let thread = stats
+            .threads
+            .iter()
+            .position(|&tid| tid == sample.tid)
+            .or_else(|| {
+                (stats.threads.len() < MAX_THREADS).then(|| {
+                    stats.threads.push(sample.tid);
+                    stats.threads.len() - 1
+                })
+            });
+        if !stats.hot
+            && self.hot < MAX_HOT
+            && stats.samples >= HOT_SAMPLES
+            && stats.threads.len() >= HOT_THREADS
+        {
+            stats.hot = true;
+            self.hot += 1;
+            self.heated.push(sample.obj);
         }
 
         // Keep a uniform sample of the costs (reservoir sampling), so the median stays
@@ -148,11 +205,25 @@ impl Tables {
             instr: sample.instr,
             caller: sample.caller,
         };
-        if let Some(count) = stats.sites.get_mut(&site) {
-            *count += 1;
-        } else if stats.sites.len() < MAX_SITES {
-            stats.sites.insert(site, 1);
+        let known = stats.sites.contains_key(&site);
+        let at_site = if known || stats.sites.len() < MAX_SITES {
+            Some(stats.sites.entry(site).or_default())
+        } else {
+            None
+        };
+        if let Some(at_site) = at_site {
+            at_site.count += 1;
+            if let Some(thread) = thread {
+                at_site.threads[thread / 64] |= 1 << (thread % 64);
+            }
         }
+    }
+
+    /// The addresses that became hot since the last call: sampled [`HOT_SAMPLES`] times
+    /// from [`HOT_THREADS`] threads or more. Each address is reported once, and at most
+    /// [`MAX_HOT`] ever are.
+    pub fn take_heated(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.heated)
     }
 
     /// One object's row, if it was ever sampled.
@@ -264,22 +335,69 @@ mod tests {
             tables.add(&record);
         }
         let sites = &tables.object(1).unwrap().sites;
-        assert_eq!(
-            sites[&Site {
-                code: 0xc0de,
-                instr: 0x10,
-                caller: 0xca11
-            }],
-            2
-        );
-        assert_eq!(
-            sites[&Site {
-                code: 0xc0de,
-                instr: 0x20,
-                caller: 0xca11
-            }],
-            1
-        );
+        let both = sites[&Site {
+            code: 0xc0de,
+            instr: 0x10,
+            caller: 0xca11,
+        }];
+        assert_eq!((both.count, both.thread_count()), (2, 2));
+        let one = sites[&Site {
+            code: 0xc0de,
+            instr: 0x20,
+            caller: 0xca11,
+        }];
+        assert_eq!((one.count, one.thread_count()), (1, 1));
+        // Thread 10 is the object's first thread, thread 11 its second.
+        assert_eq!((both.threads[0], one.threads[0]), (0b11, 0b01));
+    }
+
+    #[test]
+    fn an_address_heats_once_after_enough_samples_from_two_threads() {
+        let mut tables = Tables::default();
+        tables.begin_window();
+        // One thread alone never heats an address, however often it is sampled.
+        for _ in 0..HOT_SAMPLES * 2 {
+            tables.add(&sample(1, 10, 10));
+        }
+        assert!(tables.take_heated().is_empty());
+        // The second thread does, and only once.
+        tables.add(&sample(1, 11, 10));
+        assert_eq!(tables.take_heated(), [1]);
+        tables.add(&sample(1, 11, 10));
+        assert!(tables.take_heated().is_empty());
+
+        // Two threads, but too few samples.
+        for call in 0..HOT_SAMPLES - 1 {
+            tables.add(&sample(2, 10 + (call % 2) as u32, 10));
+        }
+        assert!(tables.take_heated().is_empty());
+        tables.add(&sample(2, 10, 10));
+        assert_eq!(tables.take_heated(), [2]);
+    }
+
+    #[test]
+    fn no_more_addresses_heat_than_the_hot_list_holds() {
+        let mut tables = Tables::default();
+        tables.begin_window();
+        for address in 1..=(MAX_HOT as u64 + 10) {
+            for call in 0..HOT_SAMPLES {
+                tables.add(&sample(address, 10 + (call % 2) as u32, 10));
+            }
+        }
+        assert_eq!(tables.take_heated().len(), MAX_HOT);
+    }
+
+    #[test]
+    fn a_change_of_type_marks_the_address_as_reused() {
+        let mut tables = Tables::default();
+        tables.begin_window();
+        tables.add(&sample(1, 10, 10));
+        tables.add(&sample(1, 10, 10));
+        assert!(!tables.object(1).unwrap().reused);
+        let mut other = sample(1, 10, 10);
+        other.ty = 0x8000;
+        tables.add(&other);
+        assert!(tables.object(1).unwrap().reused);
     }
 
     #[test]

@@ -214,7 +214,7 @@ Versions are the current releases on 2026-12-02.
 | In-process sampler (the *tap*) | **Rust** (stable), built as a Python extension with **PyO3 0.30** | The fast path runs inside every thread of the target, millions of times a second: no allocation, no locks, no Python. PyO3 supports free-threaded builds. |
 | Code patching, x86-64 | **iced-x86 1.22** | Decodes the first instructions of `_Py_DecRefShared` and re-encodes them, with their branches fixed up, in the trampoline. *Measured*: in 3.15.2 the function's first 20 bytes include a conditional jump to a `.cold` section, so relocation is not optional (section 4.1). |
 | Code patching, aarch64 | Hand-written: four-instruction absolute branch (`ldr x16, #8; br x16; .quad target`) and relocation of the displaced instructions | Fixed-width instructions make this small. frida-gum is the fallback. |
-| Symbols | **object 0.41** and `dladdr` | Turn return addresses into C function names (`partial_vectorcall`) for the report. |
+| Symbols | **object 0.41** and `dl_iterate_phdr` | Turn return addresses into C function names (`partial_vectorcall`) for the report. The loader says which file an address belongs to; the name comes from that file's full symbol table, because `partial_vectorcall` is private to the interpreter and `dladdr` only knows exported names. |
 | Command line, report, experiments | **Python 3.14+**, standard library only (`argparse`, `json`, `ctypes`, `tracemalloc`, `gc`) | Runs inside the target interpreter, so it can look up the objects it found. No dependencies to install into someone's free-threaded environment. |
 | Charts for the benchmark | **matplotlib**, in the `bench` extra only | SVG curves for the README and the results page. |
 | Build | **maturin 1.16** | Builds the Rust extension and the Python package into one wheel. |
@@ -359,7 +359,15 @@ original:                          (the displaced instructions, relocated)
    `PyThreadState_GetUnchecked()`, then `current_frame`, `f_executable` (the code object) and
    `instr_ptr`, at the offsets the running interpreter publishes in its own
    `_Py_DebugOffsets` table ([pycore_debug_offsets.h](https://github.com/python/cpython/blob/3.15/Include/internal/pycore_debug_offsets.h),
-   [PEP 768](https://peps.python.org/768)).
+   [PEP 768](https://peps.python.org/768)). The instruction pointer is turned into an offset
+   on the spot. In the free-threaded build each thread runs its own copy of a code object's
+   bytecode ([`co_tlbc`](https://github.com/python/cpython/blob/3.15/Include/cpython/code.h)),
+   so the pointer means nothing without the address of that thread's copy, and the copy can
+   be gone by the time the program ends. The tap reads the copy's address from the code
+   object through the frame's `tlbc_index`. That is a read of an object the running frame
+   itself holds a reference to, on the frame's own thread; it is not an address kept for
+   later, so section 4.4's rule stands. If the current frame runs no Python code (the
+   interpreter's entry frame), the tap looks up to four frames further out.
 3. If the object is on the *hot list* and not yet pinned, pin it (section 4.4).
 4. Call the real function through the trampoline, read the time stamp counter again, and write
    one record to this thread's ring buffer.
@@ -373,7 +381,7 @@ pub struct Sample {
     pub obj: u64,     // the PyObject* being released
     pub ty: u64,      // obj->ob_type, read before the call
     pub code: u64,    // the current Python frame's code object, or 0 outside Python code
-    pub instr: u64,   // that frame's instruction pointer (bytecode address)
+    pub instr: u64,   // offset of that frame's current instruction in its bytecode, in bytes
     pub caller: u64,  // return address: which C function dropped the reference
     pub tsc: u64,     // time stamp counter at entry
     pub cycles: u32,  // time stamp ticks spent inside the real _Py_DecRefShared
@@ -435,9 +443,17 @@ cross-core fills in `_Py_DecRefShared` and 63% in its caller, so the true cost c
 times the lower bound. The real figure comes from `stinter try`.
 
 **Related objects.** If hot object B is referred to by hot object A (found with
-`gc.get_referents(A)` at report time) and both are touched at the same lines, B is listed under
-A instead of as its own finding: a partial's `func`, `args` and `keywords` are one finding,
-not four.
+`gc.get_referrers(B)` at report time) and both are touched at a line in common, B is listed
+under A instead of as its own finding: a partial's `func`, `args` and `keywords` are one
+finding, not four.
+
+The object that ties a group together need not be hot itself. *Measured* on 3.15.2: on the
+reproducer the shared partial never passes through `_Py_DecRefShared` at all (the interpreter
+loads the global without counting it); only its function, arguments and keywords do, about
+equally. So an object that was not sampled also becomes the finding when two or more hot
+objects it refers to are touched at a line in common, and they are listed under it. One hot
+object under an unsampled one stays its own finding. Containers, namespaces, frames and classes
+never tie a group together: they refer to nearly everything.
 
 ### 4.4 From an address to an object a person recognises
 
@@ -470,15 +486,19 @@ Addresses get reused once an object is freed.
    `tracemalloc.get_object_traceback(obj)` for the creation line. A separate run, because
    `tracemalloc` takes a lock on every allocation while it is on and would distort the
    contention being measured.
-4. **The lines that touch it.** Each sample carries a code object and an instruction pointer.
-   Code objects are long-lived and use deferred reference counting; at report time they are
-   matched by `id()` against code objects found from the pinned objects, every function in
-   `sys.modules`, and `gc.get_objects()`, then the instruction offset becomes a line through
-   `co_positions()`. The caller address becomes a C function name with `dladdr` and the symbol
-   table, so the report can say "inside C: `partial_vectorcall`", which is how a person tells
-   their own code from the interpreter's.
+4. **The lines that touch it.** Each sample carries a code object's address and the offset of
+   the instruction that was running. Code objects are long-lived and use deferred reference
+   counting; at report time the address is matched by `id()` against the code objects in
+   `gc.get_objects()` (the free-threaded collector tracks them all), then the offset becomes a
+   line, and the expression on it, through `co_positions()`. The caller address becomes a C
+   function name from the symbol table of the file it was loaded from, so the report can say
+   "inside C: `partial_vectorcall`", which is how a person tells their own code from the
+   interpreter's.
 5. **Objects that died before pinning**: reported by type alone, with their lines, under "short-
-   lived objects", never as a finding with a name.
+   lived objects", never as a finding with a name. The type is found the same way as a code
+   object, by matching the sampled type address against the `id()` of live types. An address
+   whose samples saw two different types was freed and reused during the run; it is listed
+   without a type, and a pin on it is not trusted to speak for the samples.
 
 ### 4.5 The hardware cross-check (M5)
 
@@ -548,12 +568,14 @@ stinter/
   pyproject.toml    the wheel: maturin builds rust/tap into python/stinter as stinter._tap
   rust/tap/src/
     lib.rs        the PyO3 module stinter._tap: start(), stop(), snapshot()
-    symbols.rs    finding exported interpreter functions, reading their first bytes
+    symbols.rs    finding exported interpreter functions, reading their first bytes,
+                  naming the function an address is in
     patch/        decode and relocate (x86_64.rs, aarch64.rs), write the jump (install.rs)
     hook.rs       the fast path and the sampled path
     ring.rs       per-thread ring buffers
+    hot.rs        the hot list: addresses waiting to be pinned, and the pinned ones
     tap.rs        starting and stopping: checks, patch, the collector thread
-    collector.rs  per-object tables, windows, the hot list
+    collector.rs  per-object tables, windows, which addresses have become hot
     offsets.rs    reading _Py_DebugOffsets from the running interpreter
     calibrate.rs  the uncontended cost
   python/stinter/
@@ -724,8 +746,9 @@ and suggests testing the per-thread-copy fix directly with `curve`.
 | `_Py_DecRefShared` | `dlsym(RTLD_DEFAULT)`; exported | 3.14.10, 3.15.2 |
 | `_Py_SetImmortal` | `dlsym`; exported, internal | 3.14.10, 3.15.2 |
 | `PyThreadState_GetUnchecked` | public C API since 3.13 | 3.14.10, 3.15.2 |
-| Frame layout: `current_frame`, `f_executable`, `instr_ptr` | `_PyRuntime.debug_offsets`, which starts with a cookie and version the tap checks | 3.15 header |
-| Object header: `ob_type` at 24, `ob_ref_shared` at 16 | the free-threaded `struct _object`; the tap asserts it against `id()` and `type()` at startup | 3.15 `object.h`; 3.15.2 disassembly |
+| Frame layout: `current_frame`, `previous`, `f_executable`, `instr_ptr`, `tlbc_index`; the code object's `co_tlbc` | `_PyRuntime.debug_offsets`, which starts with a cookie and version the tap checks | 3.14 and 3.15 headers; running 3.14.10 and 3.15.2 |
+| A code object's type | `dlsym("PyCode_Type")`; public | 3.14.10, 3.15.2 |
+| Object header: `ob_type` at 24, `ob_ref_shared` at 16 | the free-threaded `struct _object`; at startup the tap checks `ob_type` against the debug offsets, and adds one reference to a fresh object at offset 16 to see that the interpreter counts it | 3.15 `object.h`; 3.15.2 disassembly |
 | `_Py_DecRefShared`'s first instructions | decoded at startup; patching refuses if they include anything the relocator doesn't handle (an indirect jump, a return), and `doctor` explains | 3.15.2: `mov`, `lea`, `cmp`, `setb`, `jb` to `.cold` |
 
 ### 6.7 Safety inside someone else's program

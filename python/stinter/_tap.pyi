@@ -39,8 +39,12 @@ class ObjectRow(TypedDict):
         median_cycles: The median time stamp ticks of a sampled call.
         windows: The 10 ms windows in which it was sampled.
         overlap_windows: Of those, the windows with two or more threads on it.
+        reused: Whether two samples saw different types here, so the address stood for
+            more than one object over the run.
         sites: Where the calls came from, most first: the code object's address, the
-            frame's instruction pointer, the C return address, and the sampled calls.
+            offset in bytes of the frame's current instruction in its bytecode (None
+            when unknown), the C return address, the sampled calls, and how many
+            threads made them.
     """
 
     address: int
@@ -51,7 +55,8 @@ class ObjectRow(TypedDict):
     median_cycles: int
     windows: int
     overlap_windows: int
-    sites: list[tuple[int, int, int, int]]
+    reused: bool
+    sites: list[tuple[int, int | None, int, int, int]]
 
 class Snapshot(TypedDict):
     """What the tap has seen so far.
@@ -74,13 +79,28 @@ class Snapshot(TypedDict):
     tracked: int
     objects: list[ObjectRow]
 
-def start(rate: int = 64) -> None:
+def function_at(address: int) -> str | None:
+    """Name the C function whose machine code holds an address.
+
+    The first call for a file reads its whole symbol table; use it when writing a
+    report, not while the program is being sampled.
+
+    Args:
+        address: An address inside a loaded file's code, such as a return address.
+
+    Returns:
+        The function's name, or None when no known function covers the address.
+    """
+
+def start(rate: int = 64, pin: bool = True) -> None:
     """Start sampling calls to ``_Py_DecRefShared``, 1 in `rate`.
 
     Call it while the process has one thread. x86-64 only for now.
 
     Args:
         rate: Sample 1 call in this many, on average.
+        pin: Keep objects that are sampled often from several threads alive until
+            `take_pinned` hands them over.
 
     Raises:
         RuntimeError: The tap can't start; the message is the reason. Nothing in the
@@ -92,6 +112,15 @@ def stop() -> bool:
 
     Returns:
         True if the tap was running.
+    """
+
+def take_pinned() -> dict[int, object]:
+    """Return the objects pinned since the last call, keyed by address.
+
+    Returns:
+        Each pinned object under the address the tap sampled it at. The tap took a
+        reference to each while it was certainly alive, so these are the objects the
+        samples were about; no other address in a snapshot may be turned into one.
     """
 
 def snapshot(limit: int = 256) -> Snapshot:
