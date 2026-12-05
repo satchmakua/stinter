@@ -2,14 +2,26 @@
 
 Stinter runs as a module of the interpreter being profiled, never as a separate
 program, because the tap can only load into the interpreter it was built for
-(DESIGN.md §6.1). Commands are added here as they are built; `doctor` is the first.
+(DESIGN.md §6.1). Commands are added here as they are built.
 """
 
 import argparse
 import sys
 from collections.abc import Callable, Sequence
 
-from stinter import __version__, doctor
+from stinter import __version__, curve, doctor
+
+
+def _run_doctor(_arguments: argparse.Namespace) -> int:
+    """Run `doctor`, which takes no options yet.
+
+    Args:
+        _arguments: The parsed command line; unused.
+
+    Returns:
+        `doctor.run`'s exit status.
+    """
+    return doctor.run()
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -32,7 +44,25 @@ def build_parser() -> argparse.ArgumentParser:
         help="check that this interpreter can be profiled",
         description="Check the interpreter, its build and the functions the tap hooks.",
     )
-    doctor_command.set_defaults(handler=doctor.run)
+    doctor_command.set_defaults(handler=_run_doctor)
+    curve_command = commands.add_parser(
+        "curve",
+        help="measure how a program's throughput changes with its thread count",
+        usage=(
+            "python -m stinter curve [-h] [--threads LIST] [--repeat N] [--rate REGEX] "
+            "-- command..."
+        ),
+        description=(
+            "Run a command at several thread counts and print the throughput at each. "
+            "Each row is the median of --repeat runs after one warm-up run."
+        ),
+        epilog=(
+            r"example: python -m stinter curve --rate 'calls/s=([\d.]+)M' -- "
+            "python bench/r1_partial.py shared 2 {threads}"
+        ),
+    )
+    curve.add_arguments(curve_command)
+    curve_command.set_defaults(handler=curve.run)
     return parser
 
 
@@ -47,8 +77,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         Bad arguments exit with status 2 through `argparse` instead of returning.
     """
     arguments = build_parser().parse_args(argv)
-    handler: Callable[[], int] = arguments.handler
-    return handler()
+    handler: Callable[[argparse.Namespace], int] = arguments.handler
+    return handler(arguments)
 
 
 if __name__ == "__main__":

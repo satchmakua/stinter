@@ -30,23 +30,28 @@ short for `uv run python -m stinter`.
 
 **M0: R1 and R2, end to end** (DESIGN.md §8). Seven steps; each runs on its own.
 
-- [ ] **M0.0 — Look again before building.** Search the CPython tracker and
+- [x] **M0.0 — Look again before building.** Search the CPython tracker and
   discuss.python.org for a reference-count contention detector shipped or proposed since
   2026-12-02 (DESIGN.md §9, first risk).
   **Test:** DESIGN.md §1.3 and §9 state what was found and the date; if CPython now has a
   detector, §9 says how Stinter's scope changes before any code is written.
+  Passed 2026-12-04: nothing shipped or proposed; scope unchanged.
 
-- [ ] **M0.1 — The reproducers.** R1 (one shared `functools.partial`, CPython issue 159157)
+- [x] **M0.1 — The reproducers.** R1 (one shared `functools.partial`, CPython issue 159157)
   and R2 (modern-di resolving one singleton, issue 435, pinned to the release current on
   2026-08-30) in `bench/`, each taking a thread count and printing a rate.
   **Test:** `uv run python bench/r1_partial.py shared 2 8` prints a `calls/s=` line; so does the
   per-thread control (`perthread`) and R2.
+  Passed 2026-12-04 on WSL2 (CPython 3.15.2 and 3.14.10). R2's control is `isolated`, the
+  "fully thread-local" row of the issue's own table.
 
-- [ ] **M0.2 — `stinter curve`.** Runs a command at 1, 2, 4, 8 and 16 threads, median of 5 runs
+- [x] **M0.2 — `stinter curve`.** Runs a command at 1, 2, 4, 8 and 16 threads, median of 5 runs
   after a warm-up, with `{threads}` substitution and `--rate REGEX` (DESIGN.md §6.1).
   **Test:** `stinter curve --rate 'calls/s=([\d.]+)M' -- python bench/r1_partial.py shared 2 {threads}`
-  prints five rows; on my machine R1 falls to about 0.17x at 16 threads and the per-thread
-  control rises to about 8.8x.
+  prints five rows; R1 falls as threads are added and the per-thread control rises.
+  Passed 2026-12-04 on WSL2 (CPython 3.15.2, Ryzen 9 8940HX): R1 went from 29.23M calls a
+  second at 1 thread to 3.34M at 16 (0.11x); the per-thread control from 39.14M to 330.72M
+  (8.45x). R2 went from 3.88M to 1.16M (0.30x); its control from 6.25M to 58.46M (9.35x).
 
 - [ ] **M0.3 — The tap.** Patch `_Py_DecRefShared` on Linux x86-64 (decode and relocate the
   displaced instructions with iced-x86, write the jump), the countdown fast path, sampling 1 in
@@ -73,7 +78,7 @@ short for `uv run python -m stinter`.
   `bench/results/`.
   **Test:** `stinter try --immortal r1_partial:SHARED -- python bench/r1_partial.py shared 2 {threads}`
   prints before and after curves with a gain column. **Number:** R1 at 16 threads before and
-  after (0.17x and about 8.8x on my machine), and Stinter's overhead at 16 threads, at most 10%.
+  after (0.11x and about 8.5x on my machine on 2026-12-04), and Stinter's overhead at 16 threads, at most 10%.
 
 ## Phase 2 — A tool worth trusting
 

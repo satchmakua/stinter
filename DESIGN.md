@@ -81,6 +81,7 @@ CPython growing its own detector; section 9 covers that risk.
 |---|---|---|
 | The forum thread that started this ([discuss.python.org, June 2025](https://discuss.python.org/t/slower-performance-with-disable-gil-on-threaded-nearest-neighbor-benchmark-10m-points/95365)) | Steering Council member Thomas Wouters, 2025-06-13: no ready-to-use tools to detect reference-count contention yet, "but it's something that's being looked at". Core developer Neil Schemenauer found the cause by reading a samply flame graph: time in `_Py_DecRefShared`. | Seventeen months later I found no such tool shipped. |
 | CPython issue [159157](https://github.com/python/cpython/issues/159157) (opened 2026-10-10, open) | A `functools.partial` shared by 24 threads: 6.37x speedup on 3.14.3, 0.20x on 3.15.0rc3 (calls per second fall as threads are added). Cause: a use-after-free fix made `partial_vectorcall` take and drop references to the partial's fields on every call. | Found by hand: the author made the objects immortal with `ctypes` and saw 5.43x return. No profiler named. |
+| CPython issue [162227](https://github.com/python/cpython/issues/162227) (opened 2026-11-18, fixed 2026-11-25) | `format(x, spec)` on each thread's own ints: time per call grows 6.26x from 1 to 6 threads on 3.15.2. Cause: `PyObject_Format` takes and drops a reference to the type's shared `__format__` descriptor on every call. | Found by reading a macOS `sample` profile and then the C source. The contended object is held by a type, not by the program's own code. |
 | modern-di issue [435](https://github.com/modern-python/modern-di/issues/435) (opened and closed 2026-08-30, "won't fix") | Resolving the same singleton from 4 threads: 0.64x; a plain shared `dict.get`: 0.28x. | Found by a thread-isolation sweep and a `ctypes` experiment. Closed because the only lever they had, immortalization, can't ship from Python code. |
 | Quansight, [Scaling NumPy on Free-Threaded Python](https://labs.quansight.org/blog/scaling-numpy-on-free-threaded-python) (Kumar Aditya, 2026-07-29) | Three kinds of bottleneck: lock contention, reference-count contention on shared global objects (NumPy's default memory handler `PyCapsule`), and allocator contention. Found with samply flame graphs. Fixes made NumPy's reproducer about 30 times faster at 32 threads, and added `PyUnstable_SetImmortal` to CPython 3.15. | Names functions, not objects. Each object was identified by an expert reading C code. |
 | [py-free-threading.github.io](https://py-free-threading.github.io/) (the community porting guide) | Its [profiling page](https://py-free-threading.github.io/profiling/) recommends samply (or perf, or dtrace). Its [debugging page](https://py-free-threading.github.io/debugging/) covers race-finding tools: ThreadSanitizer, pytest-run-parallel. | No page on finding contention; no dedicated tool named. |
@@ -100,6 +101,23 @@ CPython growing its own detector; section 9 covers that risk.
 
 **Decision: build it.** Stinter is new work, not an improvement to one of these. Section 2.4 says
 why none of them is the right base.
+
+**Checked again on 2026-12-04, before M0.** No detector has shipped or been proposed. I
+searched:
+
+- the CPython tracker: issues and pull requests updated since 2026-11-15 that mention
+  reference-count contention, a contention profiler, `_Py_DecRefShared` or `PyRefTracer`, and
+  every issue labelled `topic-free-threading` opened since 2026-11-25;
+- discuss.python.org: posts since 2026-10-01 on reference-count contention, contention
+  profiling and free-threaded scaling;
+- CPython's `main` branch: `profiling.sampling` still has wall, CPU, GIL and exception modes
+  only, and What's New in 3.16 lists nothing on contention;
+- GitHub repositories, for a third-party tool.
+
+Quansight's tracking issue for scaling tools
+([free-threaded-compatibility 117](https://github.com/Quansight-Labs/free-threaded-compatibility/issues/117))
+has had no activity since 2024-11-22. The one new scaling report, CPython issue 162227 in the
+table above, was again diagnosed by hand. The scope stands as written.
 
 ### 1.4 Engineering pillars
 
@@ -550,6 +568,9 @@ stinter/
     try_.py         the immortal experiment
     verify.py       perf c2c and the heap map (M5)
   bench/          reproducers, controls, library hunts, results
+    _harness.py     starts the threads together, counts calls, prints the rate line
+    r1_partial.py   R1 and its per-thread control
+    r2_modern_di.py R2 and its isolated control
   tests/
 ```
 
@@ -835,7 +856,9 @@ time.
   "being looked at"; Quansight's July 2026 write-up still used samply. If CPython adds one, it
   will likely land in `profiling.sampling` for 3.16 (feature freeze 2027-05-04). → Stinter's
   value is in naming objects, the immortal experiment and the benchmark, all of which survive a
-  CPython counter. Before M0 starts, I search the CPython tracker and Discourse again. And once
+  CPython counter. I searched the CPython tracker and Discourse again on 2026-12-04, before M0:
+  nothing shipped or proposed (section 1.3), so the scope is unchanged. I look again before the
+  0.1 release. And once
   M1 works, I propose upstream the thing that would make Stinter's patching unnecessary: a
   supported way to sample `_Py_DecRefShared` calls (a callback like `PyRefTracer`, which today
   reports only creation and destruction,
@@ -887,6 +910,9 @@ Read on 2026-12-02 unless a date says otherwise.
   <https://discuss.python.org/t/slower-performance-with-disable-gil-on-threaded-nearest-neighbor-benchmark-10m-points/95365>;
   its code: <https://github.com/basileMarchand/benchmark_python3.14_nogil>
 - CPython issue 159157: <https://github.com/python/cpython/issues/159157>
+- CPython issue 162227 (read 2026-12-04): <https://github.com/python/cpython/issues/162227>
+- Quansight free-threaded-compatibility issue 117 (read 2026-12-04):
+  <https://github.com/Quansight-Labs/free-threaded-compatibility/issues/117>
 - modern-di issue 435: <https://github.com/modern-python/modern-di/issues/435>
 - Quansight, Scaling NumPy on Free-Threaded Python (2026-07-29):
   <https://labs.quansight.org/blog/scaling-numpy-on-free-threaded-python>

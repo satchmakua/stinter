@@ -201,6 +201,15 @@ wheels = [
 ]
 
 [[package]]
+name = "modern-di"
+version = "3.4.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e9/c7/bd476c166f41a16236370cf4ef84c7d1225cf2cfab7b0981407f23a71555/modern_di-3.4.0.tar.gz", hash = "sha256:aa54216ba17be2effd2d5434b4d27da4e9b700bfd335eccdad3082b443ffd33e", size = 38356, upload-time = "2026-08-30T18:23:42.314Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/34/46/11c30c998fbd3ef3bc38923c2c3a3895f46bfa85fba3dc214045f7459800/modern_di-3.4.0-py3-none-any.whl", hash = "sha256:02c5bfc762ae4113ef12a16cc8297b80253e3c823a010fb0220b26847281fbdc", size = 48321, upload-time = "2026-08-30T18:23:41.207Z" },
+]
+
+[[package]]
 name = "mypy"
 version = "2.4.1"
 source = { registry = "https://pypi.org/simple" }
@@ -346,8 +355,12 @@ name = "stinter"
 source = { editable = "." }
 
 [package.dev-dependencies]
+bench = [
+    { name = "modern-di" },
+]
 dev = [
     { name = "maturin" },
+    { name = "modern-di" },
     { name = "mypy" },
     { name = "pydoclint" },
     { name = "pytest" },
@@ -357,8 +370,10 @@ dev = [
 [package.metadata]
 
 [package.metadata.requires-dev]
+bench = [{ name = "modern-di", specifier = "==3.4.0" }]
 dev = [
     { name = "maturin", specifier = ">=1.16,<1.17" },
+    { name = "modern-di", specifier = "==3.4.0" },
     { name = "mypy", specifier = ">=2.4,<2.5" },
     { name = "pydoclint", specifier = ">=0.12,<0.13" },
     { name = "pytest", specifier = ">=9.2,<9.3" },

@@ -30,9 +30,10 @@ It needs no root, no hardware counters and no special Python build, so it works 
 CI and WSL2. Planned for Linux x86-64 and aarch64, CPython 3.14t and 3.15t, installed from PyPI
 into the free-threaded environment.
 
-**Status:** walking skeleton, 2026-12-04. The project builds, and `stinter doctor` finds the
-interpreter functions the sampler will hook. The sampler and the report above are not built yet;
-[ROADMAP.md](ROADMAP.md) has the order.
+**Status:** early, 2026-12-04. `stinter doctor` finds the interpreter functions the sampler will
+hook, the two reproducers are in [`bench/`](bench/), and `stinter curve` measures how a program
+scales. The sampler and the report above are not built yet; [ROADMAP.md](ROADMAP.md) has the
+order.
 
 ---
 
@@ -74,16 +75,42 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
 
    On an interpreter Stinter can't profile it says why, ends with `Not ready.` and exits 1.
 
+3. Watch a program stop scaling. This runs the reproducer for CPython issue 159157 at 1, 2, 4, 8
+   and 16 threads, five times each, and takes a little over a minute:
+
+   ```bash
+   uv run python -m stinter curve --rate 'calls/s=([\d.]+)M' -- python bench/r1_partial.py shared 2 {threads}
+   ```
+
+   The rate is in millions of calls a second, all threads together. It falls as threads are
+   added:
+
+   ```text
+   threads          rate   speedup
+         1         29.23     1.00x
+         2         10.64     0.36x
+         4          6.27     0.21x
+         8          5.33     0.18x
+        16          3.34     0.11x
+   Each row is the median of 5 runs, after one warm-up run. Measured on Linux 6.18.58.1-microsoft-standard-WSL2, x86_64, 32 CPUs.
+   ```
+
+   Replace `shared` with `perthread` to run the control, where each thread has its own partial.
+   On the same machine (Ryzen 9 8940HX, CPython 3.15.2, 2026-12-04) it rose from 39.14 to
+   330.72, 8.45 times the one-thread rate.
+
 ### Commands
 
 | Command | What it does |
 |---|---|
 | `uv sync` | Build the tap and install everything |
 | `uv run python -m stinter doctor` | Check the interpreter |
+| `uv run python -m stinter curve -- <command with {threads}>` | Measure a program at 1, 2, 4, 8 and 16 threads |
+| `uv run python bench/r1_partial.py shared 2 8` | Run one reproducer once ([`bench/`](bench/README.md)) |
 | `uv run pytest` | Python tests |
 | `cargo test` | Rust tests (no Python needed) |
 | `uv run ruff check . && uv run ruff format --check .` | Lint and format check |
-| `uv run pydoclint python && uv run mypy` | Docstring and type checks |
+| `uv run pydoclint python bench && uv run mypy` | Docstring and type checks |
 | `cargo fmt --all --check && cargo clippy --all-targets --all-features -- -D warnings` | Rust format and lint |
 | `uv build --wheel` | Build the wheel |
 
