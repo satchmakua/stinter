@@ -406,8 +406,13 @@ For each object address the collector keeps: sampled calls; the set of threads; 
 cycles (median and sum); the 10 ms windows in which it appeared, and in how many of those two or
 more threads sampled it; and a table of (code object, instruction pointer, caller) to counts.
 
-**Calibration.** At startup the tap times 100,000 shared-path decrements on an object that only
-one helper thread touches. The median is this machine's *uncontended* cost.
+**Calibration.** At startup, once every check has passed and before the patch is written, the
+tap times 100,000 shared-path decrements on a fresh object that only the starting thread
+touches, with the same two reads of the time stamp counter that time a sample. The median is
+this machine's *uncontended* cost. The two reads are also timed with nothing between them: that
+is what the timing adds to every sample. *Measured* on 2026-12-04 on my Ryzen 9 8940HX under
+WSL2: 23 or 24 ticks for both. The counter there moves in steps of about 24 ticks (10 ns), so
+one step is the floor of any single timing, and medians come out as multiples of it.
 
 **An object is a finding when all of these hold:**
 
@@ -416,27 +421,43 @@ one helper thread touches. The median is this machine's *uncontended* cost.
 MIN_SAMPLES = 200          # enough to trust the medians
 MIN_THREADS = 2
 MIN_OVERLAP = 0.20         # share of its windows in which 2+ threads sampled it
-MIN_COST_RATIO = 3.0       # its median cycles / the calibrated uncontended median
+MIN_COST_RATIO = 2.0       # its median cycles / the calibrated uncontended median
 MIN_SHARE = 0.01           # estimated share of the threads' CPU time (below)
 
-def is_finding(o: ObjectStats, cal: Calibration, cpu_ticks: int) -> bool:
+def is_finding(o: Sampled, base: Baseline, t: Thresholds = DEFAULT) -> bool:
     """True when the object's counter is fought over, not merely shared."""
     return (
-        o.samples >= MIN_SAMPLES
-        and len(o.threads) >= MIN_THREADS
-        and o.overlap_windows / o.windows >= MIN_OVERLAP
-        and o.median_cycles >= MIN_COST_RATIO * cal.median_cycles
-        and o.est_ticks / cpu_ticks >= MIN_SHARE
+        o.samples >= t.min_samples
+        and o.threads >= t.min_threads
+        and overlap(o) >= t.min_overlap                # overlap_windows / windows
+        and cost_ratio(o, base) >= t.min_cost_ratio    # median_cycles / base.uncontended
+        and share(o, base) >= t.min_share              # est_ticks / base.cpu_ticks
     )
 ```
+
+Addresses that were never pinned are judged by the same five tests, so "passed the thresholds"
+means the same thing for an object with a name and one without.
+
+**What the cost ratio is set from** (*measured* on 2026-12-04, my Ryzen 9 8940HX under WSL2,
+uncontended 23 ticks). It started at 3.0 and is 2.0. On R1 the median drop costs 839 to 1,416
+ticks at 16 threads and 72 to 144 at 4, where 72 is 3.1 times the uncontended figure: too close
+to 3.0 to hold on a machine with four cores. The counter moves in steps of 24 ticks, so 2.0 is
+one whole step above uncontended, the smallest difference a median can show there. Two things
+it does not settle, both for M1.3. At 2 threads R1 runs at a third of its one-thread rate and
+its median drop still costs one step (the mean is 43 to 61 ticks, and the drops take 20% of the
+CPU time), so the median test misses it. And R2 as it runs without the pin has every median at
+one step while the means are five to nine times that.
 
 The per-thread copies from section 4.1 fail the second and third tests: one thread each, no
 overlap. These thresholds are starting values; M1 sets them from the benchmark and they are
 written into the report so a reader can see what was applied.
 
-**The cost figure.** `est_ticks = sum(sampled cycles) × N`: an estimate of the time stamp ticks
-all threads spent inside `_Py_DecRefShared` on this object. `cpu_ticks` is the threads' total CPU
-time (from each thread's CPU clock) in the same units. The report calls `est_ticks / cpu_ticks`
+**The cost figure.** `est_ticks = (sum(sampled cycles) − samples × timer) × N`: an estimate of
+the time stamp ticks all threads spent inside `_Py_DecRefShared` on this object, with the
+calibrated cost of the timing itself taken back out of every sample so the figure never claims
+more than was spent. `cpu_ticks` is the threads' total CPU time, from the process's CPU clock
+(the sum of its threads' CPU clocks) between the tap's start and stop, turned into ticks with
+the tick rate measured over the same span. The report calls `est_ticks / cpu_ticks`
 "at least X% of the threads' CPU time", because it leaves out the inline increments and the
 stalls the bouncing line causes in the caller. On the reproducer the hardware samples put 25% of
 cross-core fills in `_Py_DecRefShared` and 63% in its caller, so the true cost can be several
@@ -677,7 +698,7 @@ Finding 1 of 1: reference-count contention
 
 Nothing else passed the thresholds. 3 shared but uncontended objects and 2 short-lived
 objects are listed with --all. Samples dropped: 0. Thresholds: 200 samples, 2 threads,
-20% overlap, 3.0x uncontended cost, 1% of CPU time.
+20% overlap, 2.0x uncontended cost, 1% of CPU time.
 ```
 
 When nothing passes: "No reference-count contention found. If the program still doesn't scale,
@@ -695,11 +716,9 @@ objects passed the thresholds but none could be kept alive to be named (`--no-pi
 too short-lived to pin), the report says "No finding has a name" with the busiest one's type and
 line, never "nothing found".
 
-**Two parts wait for the milestone that measures them.** Until the calibration exists (M1)
-the Cost line reads "412 time stamp ticks per drop (median)", with no share of CPU time and no
-uncontended figure, and the thresholds sentence lists the three that are applied: samples,
-threads, overlap. Until `report --all` exists the closing says the other objects "are not
-shown".
+**The share is rounded down,** to a whole percent from 10% up and to a tenth below, because
+the line says "at least". **One part waits for the milestone that builds it:** until
+`report --all` exists the closing says the other objects "are not shown".
 
 **The Test line** is printed for a finding a module global holds, since that is how `try`
 reaches an object. It is the command as it was run, with two changes. The module is named the
@@ -905,7 +924,9 @@ split.
   finding; overhead at most 10%. Which R2 finding comes first is M1's to settle: without the
   calibrated cost the cache entry and the container rank about the same, and their order
   differs between my machine and a 4-core CI runner.
-- **M1: Contention, not sharing.** Calibration, windows, the five thresholds set from the
+- **M1: Contention, not sharing.** Four steps in [ROADMAP.md](ROADMAP.md): the calibration and
+  the cost figure, the JSON report, the controls and the thresholds set from them, and naming
+  without changing the program. Calibration, windows, the five thresholds set from the
   benchmark, the cost lower bound, the JSON report, drop counting, overhead under 5% in
   either direction (the pin must not speed the program up either; section 9).
   **Number:** false findings on all controls (target 0) and overhead at 16 threads on R1 to R3.
@@ -975,15 +996,23 @@ time.
   with the tap on, R2 at 16 threads ran about 70% *faster* than on its own, and with
   `--no-pin` it ran at its own speed, so the pin is the cause. A pin is one more shared
   reference, and plain references taken from another thread to the objects under `CONTAINER`,
-  with no Stinter in the process, did much the same. The likely reason, not yet shown: with a
-  standing shared reference an object's shared count never returns to zero, and CPython's
-  lock-free read gives up on an object whose shared count is zero and takes the locked path
-  instead (`_Py_TryIncRefShared` in
+  with no Stinter in the process, did much the same. The reason, *measured* the same day with
+  no Stinter in the process (16 threads, 3.2 million resolves): CPython's lock-free read gives
+  up on an object whose shared count field is exactly zero (`_Py_TryIncRefShared` in
   [pycore_object.h](https://github.com/python/cpython/blob/3.15/Include/internal/pycore_object.h)).
-  R1 is not affected. So on a program like R2 the profile after the pin is of a program that
-  behaves better than the one being asked about. → M1 settles it: its overhead target counts a
-  change in either direction, and until then the report is to be read with this in mind and
-  `--no-pin` shows the unpinned behaviour.
+  modern-di's classes use `__slots__`, a slot read that gives up takes the holder's lock, and
+  16 threads then meet on that lock: 25.1 million `sched_yield` calls and 1.08 million resolves
+  a second. One more reference to each of the 12 objects on the resolve path changes nothing
+  when it is counted in the owner's local field (22.6 million, 1.06 million a second), and
+  when it is counted in the shared field, where a pin puts it, the field never returns to zero:
+  2,160 `sched_yield` calls and 1.68 million resolves a second. No single object carries it
+  (the largest alone is worth 18%). An object whose flag bits are already set is not affected,
+  since its field is never zero. R1 is not affected: nothing there is read that way. So on a
+  program like R2 the profile after the pin is of a program that behaves better than the one
+  being asked about: with `--no-pin` every R2 object's median drop costs what an uncontended
+  one does. → M1.4 settles it: its overhead target counts a change in either direction, and
+  until then the report is to be read with this in mind and `--no-pin` shows the unpinned
+  behaviour.
 - **WSL2 numbers aren't bare-metal numbers.** Windows' hypervisor schedules WSL2's virtual
   CPUs, so timings are noisier than on bare metal. → Every chart says where it was measured; M5 adds
   bare-metal runs.

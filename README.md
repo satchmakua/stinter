@@ -35,11 +35,13 @@ and prints the report: on the reproducer for CPython issue 159157 it is one find
 partial bound to the global `SHARED`, with the line that calls it and `partial_vectorcall`,
 and on the per-thread control it finds nothing. `stinter try` measures what that finding is
 worth, `stinter curve` how a program scales, and `stinter doctor` checks the interpreter.
-[bench/results](bench/results/README.md) has the first numbers. Not built yet: the cost figure
-(the report gives time stamp ticks per drop, and on a program with many shared objects it
-still lists the ones that are shared but cheap) and aarch64. One known defect: keeping a
-sampled object alive to name it can make a program run faster than it does on its own (the
-modern-di reproducer, by about two thirds); `--no-pin` avoids it, at the price of names.
+[bench/results](bench/results/README.md) has the first numbers. Each finding says what share
+of the threads' CPU time went to dropping references to the object, at least, and what one
+drop cost beside an uncontended one timed on the same machine at start; an object that is
+shared but costs no more than that is not a finding. Not built yet: the JSON report and
+aarch64. One known defect: keeping a sampled object alive to name it can make a program run
+faster than it does on its own (the modern-di reproducer, by about two thirds), and the report
+is then of the faster program; `--no-pin` avoids it, at the price of names.
 [ROADMAP.md](ROADMAP.md) has the order.
 
 ---
@@ -116,7 +118,7 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
    The program's own output comes first, then the report (same machine and day):
 
    ```text
-   calls/s=3.18M  r1_partial shared, 16 threads, 2 s, CPython 3.15.2, GIL off
+   calls/s=3.17M  r1_partial shared, 16 threads, 2 s, CPython 3.15.2, GIL off
 
    Stinter 0.0.1 · python 3.15.2 free-threaded · 17 threads · 2.2 s · 1 in 64 shared decrements sampled
 
@@ -124,7 +126,8 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
      Object      functools.partial  functools.partial(<function f>, 1)
      Held by     the global SHARED in r1_partial.py, set at line 34
      Shared by   16 threads, two or more of them at once in 100% of 10 ms windows
-     Cost        648 time stamp ticks per drop (median)
+     Cost        at least 41% of the threads' CPU time goes to dropping references to it
+                 (912 ticks per drop; 23 when uncontended on this machine)
      Touched at  r1_partial.py:54   SHARED()   16 threads   100% of samples   inside C: partial_vectorcall
      Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines
 
@@ -139,8 +142,12 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
      Test  python -m stinter try --immortal r1_partial:SHARED -- python bench/r1_partial.py shared 2 {threads}
 
    Nothing else passed the thresholds. Samples dropped: 0. Thresholds: 200 samples, 2
-   threads, 20% overlap.
+   threads, 20% overlap, 2.0x uncontended cost, 1% of CPU time.
    ```
+
+   "At least" is meant: the figure counts only the time inside the function that drops a
+   reference, not the references being taken or the stalls in the caller. `--min-share 0.05`
+   raises the bar from 1% of CPU time to 5%.
 
    The header counts 17 threads because the main thread is one. With `perthread` in place of
    `shared` the report is "No reference-count contention found." The command after `--` has to

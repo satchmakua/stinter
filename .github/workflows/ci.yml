@@ -58,3 +58,11 @@ jobs:
 
       - name: Doctor
         run: uv run python -m stinter doctor
+
+      # Not a check: the reports as this runner sees them, so its numbers can be read
+      # beside a laptop's. A 4-core runner orders close findings differently.
+      - name: Reports on the reproducers
+        run: |
+          uv run python -m stinter run -- python bench/r1_partial.py shared 1 8
+          uv run python -m stinter run -- python bench/r1_partial.py perthread 1 8
+          uv run python -m stinter run -- python bench/r2_modern_di.py shared 1 8

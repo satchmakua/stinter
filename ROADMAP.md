@@ -118,15 +118,54 @@ short for `uv run python -m stinter`.
 
 ## Phase 2 — A tool worth trusting
 
-- [ ] **M1 — Contention, not sharing.** Calibration, 10 ms windows, the five thresholds set from
-  the benchmark, the cost lower bound, the JSON report (`stinter.report/1`), drop counting.
+**M1: Contention, not sharing** (DESIGN.md §8). Four steps; each runs on its own. The 10 ms
+windows and the drop count were built with the tap in M0.3.
+
+- [x] **M1.1 — Calibration and the cost figure.** The tap times its uncontended decrements at
+  start; the cost-ratio and CPU-share thresholds join the three that were applied; the report's
+  Cost line gets its share of CPU time and the uncontended figure (DESIGN.md §4.3, §6.2);
+  `stinter run --min-share`.
+  **Test:** `stinter run -- python bench/r1_partial.py shared 2 16` prints one finding whose Cost
+  line reads "at least N% of the threads' CPU time goes to dropping references to it (N ticks
+  per drop; N when uncontended on this machine)"; the per-thread control prints no finding; on
+  R2 the objects at the uncontended cost are no longer findings.
+  Passed 2026-12-04 on WSL2 (CPython 3.15.2, Ryzen 9 8940HX, 16 threads, 2 seconds, processor
+  load 12 to 18%). R1: one finding, at least 40% of the threads' CPU time, 864 ticks per drop
+  against 23 uncontended. The per-thread control: no finding. R2: 10 findings where M0.5 had
+  15, the cache entry that holds the singleton first (at least 8%, 288 ticks per drop against
+  24), then the container (4%, 120 ticks), and 6 shared objects no longer findings. That R2
+  report is of the program as the pin changes it (DESIGN.md §9). With `--no-pin`, measured the
+  same day at 9% load, every R2 object's median drop is 24 ticks, the uncontended figure, and
+  the sampled objects add up to 9% of the CPU time against 31% with the pin: R2 as it really
+  runs spends its time waiting for locks, and at most one object reaches the thresholds. M1.3
+  and M1.4 settle what the report should say about it. On 3.14.10 R1 scales and has no
+  finding, and R2 has one at the edge of the thresholds or none.
+
+- [ ] **M1.2 — The JSON report.** `stinter run --out FILE` writes `stinter.report/1`;
+  `stinter report FILE [--all] [--json]` prints it again, with the uncontended and short-lived
+  objects under `--all` (DESIGN.md §6.1, §6.2).
+  **Test:** `stinter run --out r1.json -- python bench/r1_partial.py shared 2 16`, then
+  `stinter report r1.json` prints the same report the run did, and `--all` lists the objects the
+  closing counted.
+
+- [ ] **M1.3 — The controls, and the thresholds set from them.** The pure-computation loop and
+  the `ftscalingbench` benchmarks that scale to 8x or more join R1's per-thread control in
+  `bench/`; the five thresholds, and which figure the cost test reads (on R2 as it really runs
+  the median drop is uncontended and the mean is five to nine times that), are set from what
+  the controls and the reproducers measure. Two things the first runs showed belong here: R1
+  at 2 threads runs at a third of its one-thread rate with a median drop at the uncontended
+  cost, so the median misses it; and a drop that is preempted is timed by the wall clock, so
+  with more threads than processors "at least" may read high, which is not measured yet.
   **Test:** zero findings on every control (R1 per-thread, the pure-computation loop, the
-  `ftscalingbench` benchmarks that scale to 8x or more, and a refusal on the GIL build); on R2
-  the first finding is the singleton or the cache entry that holds it, on my machine and on
-  the CI runner, and the objects at the uncontended cost are no longer findings.
-  **Number:** false findings on all controls (target 0) and overhead at 16 threads on R1 to R3
-  (target under 5% in either direction: on 2026-12-04 the pin made R2 about 65% faster, and a
-  profiler must not speed up what it measures either).
+  `ftscalingbench` benchmarks that scale to 8x or more, and a refusal on the GIL build).
+  **Number:** false findings on all controls (target 0).
+
+- [ ] **M1.4 — Naming without changing the program.** The pin must not change how fast the
+  program runs (DESIGN.md §9): on 2026-12-04 it made R2 about 65% faster.
+  **Test:** on R2 the report is the same with naming on and off, apart from the names, and it
+  names the singleton or the cache entry that holds it, on my machine and on the CI runner.
+  **Number:** overhead at 16 threads on R1 and R2 (target under 5% in either direction; R3
+  joins when M2 adds it).
 
 - [ ] **M2 — Names and origins.** Holders through module globals and attributes, binding lines
   from `co_positions()`, thread hand-offs, `--origins`, related-object grouping, the fix
