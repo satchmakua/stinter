@@ -20,6 +20,9 @@ authors = ["Satchel Hamilton"]
 [workspace.dependencies]
 pyo3 = "0.30.1"
 libc = "0.2"
+# Decodes and re-encodes the instructions the patch displaces (DESIGN.md §4.2). Only the
+# decoder, the block encoder and the flow-control tables: no formatter, no assembler.
+iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "block_encoder", "instr_info"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"

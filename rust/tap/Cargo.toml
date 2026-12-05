@@ -24,5 +24,8 @@ extension = ["dep:pyo3"]
 pyo3 = { workspace = true, optional = true }
 libc.workspace = true
 
+[target.'cfg(target_arch = "x86_64")'.dependencies]
+iced-x86.workspace = true
+
 [lints]
 workspace = true

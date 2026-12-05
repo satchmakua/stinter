@@ -20,6 +20,7 @@ compile_error!(
     "Stinter's tap builds on Linux only (DESIGN.md §3.2). On Windows, build inside WSL2."
 );
 
+pub mod patch;
 pub mod symbols;
 
 /// The `stinter._tap` extension module: what the Python side can ask the tap.
