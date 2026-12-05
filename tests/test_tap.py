@@ -117,9 +117,11 @@ def test_the_tap_sees_what_r2_shares_on_both_versions() -> None:
     assert scope["overlap_windows"] >= 0.5 * scope["windows"]
 
     # The tap timed its uncontended decrements before it patched anything, and kept the
-    # clocks the cost figures need. A timed call costs at least what the timing does.
+    # clocks the cost figures need. A timed call costs at least what the timing does, give
+    # or take a tick: where the counter moves in steps, both medians are one step, read as
+    # 23 or 24.
     assert snapshot["calibration_calls"] == 100_000
-    assert 0 < snapshot["timer_cycles"] <= snapshot["uncontended_cycles"]
+    assert 0 < snapshot["timer_cycles"] <= snapshot["uncontended_cycles"] + 1
     assert snapshot["cpu_seconds"] > 0
     assert snapshot["ticks_per_second"] > 1e6
 
