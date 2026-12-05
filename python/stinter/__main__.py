@@ -9,7 +9,7 @@ import argparse
 import sys
 from collections.abc import Callable, Sequence
 
-from stinter import __version__, curve, doctor, run
+from stinter import __version__, curve, doctor, run, try_
 
 
 def _run_doctor(_arguments: argparse.Namespace) -> int:
@@ -75,6 +75,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run.add_arguments(run_command)
     run_command.set_defaults(handler=run.run)
+    try_command = commands.add_parser(
+        "try",
+        help="measure what a program gains when one object's reference count is never written",
+        usage=(
+            "python -m stinter try [-h] --immortal MODULE:NAME [--only] [--threads LIST] "
+            "[--repeat N] [--rate REGEX] -- command..."
+        ),
+        description=(
+            "Run a command at several thread counts, as it is and with one object made "
+            "immortal, and print both curves and the gain. An experiment, not a fix: "
+            "the object is never freed."
+        ),
+        epilog=(
+            r"example: python -m stinter try --immortal r1_partial:SHARED "
+            r"--rate 'calls/s=([\d.]+)M' -- python bench/r1_partial.py shared 2 {threads}"
+        ),
+    )
+    try_.add_arguments(try_command)
+    try_command.set_defaults(handler=try_.run)
     return parser
 
 

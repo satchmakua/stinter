@@ -236,18 +236,17 @@ def run_once(command: Sequence[str], threads: int, pattern: re.Pattern[str] | No
     except OSError as problem:
         raise CurveError(f"Couldn't start {command[0]!r}: {problem.strerror}.") from problem
     seconds = time.perf_counter() - start
+    at = f"at {threads} thread" if threads == 1 else f"at {threads} threads"
     if result.returncode != 0:
         last = (result.stderr.strip().splitlines() or ["it wrote nothing to standard error"])[-1]
-        raise CurveError(
-            f"The command exited with status {result.returncode} at {threads} threads: {last}"
-        )
+        raise CurveError(f"The command exited with status {result.returncode} {at}: {last}")
     if pattern is None:
         return seconds
     rate = extract_rate(result.stdout, pattern)
     if rate is None:
         last = (result.stdout.strip().splitlines() or ["(nothing)"])[-1]
         raise CurveError(
-            f"No output line gave a number for --rate {pattern.pattern!r} at {threads} threads. "
+            f"No output line gave a number for --rate {pattern.pattern!r} {at}. "
             f"The program's last line was: {last}"
         )
     return rate
