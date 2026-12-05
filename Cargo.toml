@@ -1,0 +1,38 @@
+# Stinter's Cargo workspace.
+#
+# One crate today: the tap, the native sampler that runs inside the profiled interpreter
+# (DESIGN.md §5). The Python package in python/ is built around it by maturin; see
+# pyproject.toml.
+
+[workspace]
+resolver = "3"
+members = ["rust/tap"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT"
+repository = "https://github.com/satchmakua/stinter"
+authors = ["Satchel Hamilton"]
+
+# Versions are pinned here and shared by every crate; Cargo.lock is committed.
+[workspace.dependencies]
+pyo3 = "0.30.1"
+libc = "0.2"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+undocumented_unsafe_blocks = "warn"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+
+# The tap's fast path runs millions of times a second inside someone else's program.
+[profile.release]
+lto = "thin"
+codegen-units = 1

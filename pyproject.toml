@@ -1,0 +1,92 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "stinter"
+dynamic = ["version"]  # read from the tap's Cargo.toml, so there is one version to bump
+description = "Names the shared objects whose reference counts threads fight over in free-threaded Python."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Satchel Hamilton" }]
+# Free-threaded CPython 3.14 and 3.15 (DESIGN.md §3.1). A GIL build installs from source
+# but `stinter doctor` refuses it.
+requires-python = ">=3.14"
+keywords = ["free-threading", "profiler", "reference-counting", "contention", "nogil"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Programming Language :: Python :: Free Threading :: 3 - Stable",
+    "Programming Language :: Rust",
+    "Topic :: Software Development :: Debuggers",
+    "Topic :: System :: Monitoring",
+]
+# The command line runs inside the profiled interpreter, so it uses the standard library
+# only: nothing extra to install into someone's free-threaded environment (DESIGN.md §3).
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/satchmakua/stinter"
+
+[dependency-groups]
+dev = [
+    "maturin>=1.16,<1.17",
+    "mypy>=2.4,<2.5",
+    "pydoclint>=0.12,<0.13",
+    "pytest>=9.2,<9.3",
+    "ruff>=0.17,<0.18",
+]
+
+[tool.maturin]
+manifest-path = "rust/tap/Cargo.toml"
+python-source = "python"
+module-name = "stinter._tap"
+features = ["extension"]  # the PyO3 binding; off for plain `cargo test`
+
+[tool.uv]
+# Rebuild the tap when its Rust changes, not only when pyproject.toml does.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+    { file = "rust/**/Cargo.toml" },
+    { file = "rust/**/*.rs" },
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["python", "tests"]
+
+[tool.ruff.format]
+exclude = ["*.md"]  # the docs' code samples keep their own alignment
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B", "SIM", "D"]
+ignore = ["D105", "D107"]      # magic methods; __init__ (documented on the class)
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]
+
+[tool.mypy]
+strict = true
+files = ["python", "tests"]
+mypy_path = "python"
+
+[tool.pydoclint]
+style = "google"
+arg-type-hints-in-docstring = false   # types live in the signature
+check-return-types = false
+check-yield-types = false
+skip-checking-short-docstrings = false  # a docstring that exists must be complete
+exclude = '\.git|\.venv|tests'
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

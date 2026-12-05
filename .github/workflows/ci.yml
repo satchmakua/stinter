@@ -1,0 +1,60 @@
+# CI: lint, docstrings, types and tests for the tap and the command line, on both
+# supported interpreters, on every push and pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.14t", "3.15t"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # setup-uv publishes exact release tags only; there is no floating major tag.
+      - uses: astral-sh/setup-uv@v10.3.3
+
+      # rust-toolchain.toml names the Rust version; rustup installs it on first use.
+      - name: Install (builds the tap)
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check . && uv run ruff format --check .
+
+      - name: Docstrings
+        run: uv run pydoclint python
+
+      - name: Types
+        run: uv run mypy
+
+      - name: Rust format
+        run: cargo fmt --all --check
+
+      # --all-features includes the PyO3 binding, which needs an interpreter to build against.
+      - name: Rust lint
+        run: cargo clippy --all-targets --all-features -- -D warnings
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/.venv/bin/python
+
+      - name: Rust docs
+        run: cargo doc --no-deps --all-features
+        env:
+          PYO3_PYTHON: ${{ github.workspace }}/.venv/bin/python
+          RUSTDOCFLAGS: -D warnings
+
+      - name: Rust tests
+        run: cargo test
+
+      - name: Python tests
+        run: uv run pytest
+
+      - name: Doctor
+        run: uv run python -m stinter doctor

@@ -1,0 +1,41 @@
+# --- Base ignores (stack-agnostic) ---
+
+# Secrets / local env
+.env
+.env.*
+*.local
+
+# Editor / OS cruft
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+
+# Generic build / cache output
+dist/
+build/
+out/
+coverage/
+.cache/
+tmp/
+*.tmp
+
+# --- Rust (the tap) ---
+target/
+
+# --- Python (the command line) ---
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+# The built tap, which an editable install drops beside the Python sources.
+python/stinter/*.so
+
+# --- Stinter's own output ---
+stinter-*.json
+perf.data*

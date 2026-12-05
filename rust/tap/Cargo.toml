@@ -1,0 +1,28 @@
+[package]
+name = "stinter-tap"
+description = "Stinter's in-process sampler: the native half that runs inside the profiled interpreter."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false  # ships inside the stinter wheel, never on crates.io
+
+[lib]
+name = "stinter_tap"
+# cdylib is the Python extension; rlib lets `cargo test` run the doc tests.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Builds the `stinter._tap` Python extension module. maturin turns it on (pyproject.toml).
+# It is off by default so `cargo test` needs no Python to link against, and so the code
+# that runs on a profiled thread compiles without PyO3 at all (DESIGN.md §5).
+extension = ["dep:pyo3"]
+
+[dependencies]
+pyo3 = { workspace = true, optional = true }
+libc.workspace = true
+
+[lints]
+workspace = true

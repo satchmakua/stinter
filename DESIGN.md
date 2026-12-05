@@ -4,7 +4,7 @@
 > reference counts the threads fight over, the lines that touch them, and what it is worth
 > to fix each one, measured rather than guessed.
 
-**Status:** Design draft, 2026-12-02. Parked until I have a free slot. · **Language:** Rust core,
+**Status:** Designed 2026-12-02; walking skeleton built 2026-12-04, M0 not started. · **Language:** Rust core,
 Python command line · **Stack target:** free-threaded CPython 3.14 and 3.15 on Linux x86-64 and
 aarch64, shipped as a PyPI wheel
 
@@ -526,30 +526,39 @@ objects runs once, at the end, in Python.
 
 ```text
 stinter/
-  rust/tap/
+  Cargo.toml        the Rust workspace: crate versions and lints
+  pyproject.toml    the wheel: maturin builds rust/tap into python/stinter as stinter._tap
+  rust/tap/src/
+    lib.rs        the PyO3 module stinter._tap: start(), stop(), snapshot()
+    symbols.rs    finding exported interpreter functions, reading their first bytes
     patch/        find, decode, relocate, write the jump (x86_64.rs, aarch64.rs)
     hook.rs       the fast path and stinter_sample
     ring.rs       per-thread ring buffers
     collector.rs  draining, per-object tables, windows, the hot list
     offsets.rs    reading _Py_DebugOffsets from the running interpreter
     calibrate.rs  the uncontended cost
-    lib.rs        the PyO3 module: start(), stop(), snapshot()
   python/stinter/
-    __main__.py   the command line
-    _boot.py      loads the tap, records thread hand-offs, runs the program with runpy
-    resolve.py    pinned pointers to objects, holders, creation sites, lines
-    findings.py   thresholds, grouping, the cost figure
-    fixes.py      the fix catalogue (section 6.4)
-    report.py     text and JSON
-    curve.py      running a command at 1, 2, 4, 8, 16 threads
-    try_.py       the immortal experiment
-    verify.py     perf c2c and the heap map (M5)
+    __main__.py     the command line
+    _boot.py        loads the tap, records thread hand-offs, runs the program with runpy
+    interpreter.py  which interpreters are supported, and what the rest are told
+    doctor.py       the doctor's report and verdict
+    resolve.py      pinned pointers to objects, holders, creation sites, lines
+    findings.py     thresholds, grouping, the cost figure
+    fixes.py        the fix catalogue (section 6.4)
+    report.py       text and JSON
+    curve.py        running a command at 1, 2, 4, 8, 16 threads
+    try_.py         the immortal experiment
+    verify.py       perf c2c and the heap map (M5)
   bench/          reproducers, controls, library hunts, results
   tests/
 ```
 
+This is the planned layout; [ROADMAP.md](ROADMAP.md) says which parts exist.
+
 **Dependency rule:** the Rust tap knows nothing about reports; the Python side never runs on the
-hot path. `_boot.py` is the only module that imports the tap.
+hot path. `_boot.py` is the only module that imports the tap. The PyO3 binding in `lib.rs` sits
+behind the crate's `extension` feature, which only the wheel build turns on, so everything else in
+the tap compiles and runs its tests with no Python present.
 
 **One run, end to end.** `stinter run` checks the interpreter, then runs
 `python3.15t -m stinter._boot app.py args`. `_boot` loads the tap, which calibrates, patches

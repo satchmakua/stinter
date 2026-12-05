@@ -1,0 +1,130 @@
+# ROADMAP — Stinter
+
+The milestone checklist. The reasoning behind each milestone is in
+[DESIGN.md](DESIGN.md) §8; the numbers there (M0 to M9) are the numbers here.
+
+**Rules of the road:**
+- Each milestone is an **independently runnable** slice: something testable end to end, not
+  an internal-only refactor.
+- Every milestone ends with explicit **Test** steps: what to do and what should happen. These
+  are the acceptance criteria.
+- Each milestone ends in a **number**, published with where it was measured.
+- Counts and scopes are budgets, not promises: a milestone that grows gets split.
+- Check a box **only after its Test passes**.
+
+Commands below assume a Linux or WSL2 shell in the repository, after `uv sync`. `stinter` is
+short for `uv run python -m stinter`.
+
+---
+
+## Phase 0 — Walking skeleton
+
+- [x] **Skeleton and it runs.** One wheel from a Rust tap and a Python command line; `stinter
+  doctor` finds `_Py_DecRefShared` and `_Py_SetImmortal` through the tap and reads their first
+  bytes; lint, types, docs and tests wired up, locally and in CI.
+  **Test:** `uv sync`, then `uv run python -m stinter doctor` ends with `Ready.` and exit status 0
+  on 3.15t and on 3.14t (`UV_PYTHON=3.14t`); `uv run pytest` and `cargo test` are green.
+  Passed 2026-12-04 on WSL2 (CPython 3.15.2 and 3.14.10, x86-64).
+
+## Phase 1 — The first result
+
+**M0: R1 and R2, end to end** (DESIGN.md §8). Seven steps; each runs on its own.
+
+- [ ] **M0.0 — Look again before building.** Search the CPython tracker and
+  discuss.python.org for a reference-count contention detector shipped or proposed since
+  2026-12-02 (DESIGN.md §9, first risk).
+  **Test:** DESIGN.md §1.3 and §9 state what was found and the date; if CPython now has a
+  detector, §9 says how Stinter's scope changes before any code is written.
+
+- [ ] **M0.1 — The reproducers.** R1 (one shared `functools.partial`, CPython issue 159157)
+  and R2 (modern-di resolving one singleton, issue 435, pinned to the release current on
+  2026-08-30) in `bench/`, each taking a thread count and printing a rate.
+  **Test:** `uv run python bench/r1_partial.py shared 2 8` prints a `calls/s=` line; so does the
+  per-thread control (`perthread`) and R2.
+
+- [ ] **M0.2 — `stinter curve`.** Runs a command at 1, 2, 4, 8 and 16 threads, median of 5 runs
+  after a warm-up, with `{threads}` substitution and `--rate REGEX` (DESIGN.md §6.1).
+  **Test:** `stinter curve --rate 'calls/s=([\d.]+)M' -- python bench/r1_partial.py shared 2 {threads}`
+  prints five rows; on my machine R1 falls to about 0.17x at 16 threads and the per-thread
+  control rises to about 8.8x.
+
+- [ ] **M0.3 — The tap.** Patch `_Py_DecRefShared` on Linux x86-64 (decode and relocate the
+  displaced instructions with iced-x86, write the jump), the countdown fast path, sampling 1 in
+  64 with object, type, thread, frame and caller, a ring buffer per thread, and the collector's
+  per-object tables (DESIGN.md §4.2, §6.6, §6.7).
+  **Test:** `cargo test` relocates the real entry bytes of 3.14.10 and 3.15.2 and the trampoline
+  behaves like the original; R1 at 8 threads under the tap reports samples for the partial's
+  address, with zero dropped; the patched program's output is unchanged.
+
+- [ ] **M0.4 — Pinning and resolution.** The hot list and pinning, then at exit: type, holder
+  (module global), the lines that touch the object, the C caller (DESIGN.md §4.4).
+  **Test:** on R1 the resolver returns `functools.partial`, the global `SHARED`, the worker
+  loop's call line and `partial_vectorcall`, without touching any pointer it doesn't hold a
+  reference to.
+
+- [ ] **M0.5 — `stinter run` and the text report.** The report in DESIGN.md §6.2's wording,
+  including the "nothing found" wording.
+  **Test:** `stinter run -- python bench/r1_partial.py shared 2 16` prints `Finding 1 of 1` naming
+  the partial bound to `SHARED`, with the worker loop's line and `partial_vectorcall`; on R2 the
+  first finding is the singleton; the per-thread control prints no finding.
+
+- [ ] **M0.6 — `stinter try --immortal`, and the real fix.** The immortal experiment
+  (DESIGN.md §6.5), then the per-thread fix applied to R1 and both curves published in
+  `bench/results/`.
+  **Test:** `stinter try --immortal r1_partial:SHARED -- python bench/r1_partial.py shared 2 {threads}`
+  prints before and after curves with a gain column. **Number:** R1 at 16 threads before and
+  after (0.17x and about 8.8x on my machine), and Stinter's overhead at 16 threads, at most 10%.
+
+## Phase 2 — A tool worth trusting
+
+- [ ] **M1 — Contention, not sharing.** Calibration, 10 ms windows, the five thresholds set from
+  the benchmark, the cost lower bound, the JSON report (`stinter.report/1`), drop counting.
+  **Test:** zero findings on every control (R1 per-thread, the pure-computation loop, the
+  `ftscalingbench` benchmarks that scale to 8x or more, and a refusal on the GIL build).
+  **Number:** false findings on all controls (target 0) and overhead at 16 threads on R1 to R3
+  (target under 5%).
+
+- [ ] **M2 — Names and origins.** Holders through module globals and attributes, binding lines
+  from `co_positions()`, thread hand-offs, `--origins`, related-object grouping, the fix
+  catalogue (DESIGN.md §4.4, §6.3, §6.4).
+  **Test:** on R3 (nearest neighbour over 10 million points) the report names `points` and
+  `query_point` with the line that hands them to threads. **Number:** the suggested fix, applied,
+  scales R3 to at least 4x at 8 threads.
+
+- [ ] **M3 — The benchmark and the hunt.** R4 over all of `ftscalingbench`; the pydantic-core,
+  msgspec and Jinja2 benchmarks; curves as SVG; a results page in the repository; issues or pull
+  requests upstream where Stinter finds something.
+  **Test:** one command reruns the whole benchmark and rewrites the results page.
+  **Number:** findings per library, each with its immortal-experiment gain; at least one
+  upstream pull request.
+
+## Phase 3 — Release
+
+- [ ] **M4 — aarch64 and the first release.** The aarch64 patcher, CI on `ubuntu-24.04-arm`,
+  wheels for 3.14t and 3.15t on both architectures, the full `doctor` (patchability, counters,
+  `--dry-run`), `stinter 0.1` on PyPI through Trusted Publishing.
+  **Test:** `python3.15t -m pip install stinter` in a clean container, then `stinter run` on R1
+  names `SHARED`. **Number:** R1 to R3 findings identical on x86-64 and aarch64.
+
+- [ ] **M5 — Hardware ground truth.** `stinter verify` with `perf c2c` and the heap map, on this
+  laptop booted into Linux from a USB drive (DESIGN.md §4.5).
+  **Test:** `stinter verify -- python bench/r1_partial.py shared 2 16` prints the hardware's top
+  10 contended objects beside Stinter's findings. **Number:** agreement on each reproducer
+  (target 9 of 10), and bare-metal curves beside the WSL2 ones.
+
+- [ ] **M6 — 3.16.** Pass the benchmark on 3.16's first beta (2027-05-04); 3.16 alphas in CI
+  from 3.16.0a3.
+  **Test:** the CI matrix has a 3.16 row and it is green. **Number:** the benchmark's results on
+  3.14, 3.15 and 3.16 side by side.
+
+## After v1, in order
+
+- [ ] **M7 — Lock contention** on objects' own mutexes (hook `_PyCriticalSection_BeginSlow`
+  and `_PyMutex_LockTimed`).
+- [ ] **M8 — Native Windows x86-64.**
+- [ ] **M9 — Attaching to a running process** with eBPF.
+
+---
+
+**North star:** a library maintainer runs Stinter on a program that doesn't scale, and the first
+finding is the object an expert would have named, with a measured number for the fix.

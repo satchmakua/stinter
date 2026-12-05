@@ -1,0 +1,4 @@
+# One toolchain for every build, on my machine and in CI.
+[toolchain]
+channel = "1.96"
+components = ["rustfmt", "clippy"]
