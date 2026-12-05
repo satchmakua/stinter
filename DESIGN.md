@@ -643,7 +643,9 @@ stinter/
     resolve.py      addresses to objects (matched at the end, or pinned), holders, lines
     findings.py     thresholds, grouping, the cost figure
     fixes.py        the fix catalogue (section 6.4)
-    report.py       text and JSON
+    report.py       the text report
+    document.py     the saved report (stinter.report/1): writing it, reading it back,
+                    and the report command
     curve.py        running a command at 1, 2, 4, 8, 16 threads
     try_.py         the immortal experiment
     verify.py       perf c2c and the heap map (M5)
@@ -675,7 +677,10 @@ interpreter would. It compiles and executes the program itself, not through `run
 module, still in `sys.modules`, is how a finding gets its name. Worker threads sample as they go. When the program ends (it returns, calls
 `sys.exit`, raises, or is stopped with Ctrl+C), the tap stops sampling, drains the rings, and
 hands the tables to `resolve.py`; the text report is printed after the program's own output,
-`stinter-<pid>.json` is written, and Stinter exits with the program's exit status.
+the same report is saved as JSON when `--out FILE` names a file, and Stinter exits with the
+program's exit status. Nothing is written unless `--out` asks for it: the first design left a
+`stinter-<pid>.json` behind after every run, one more thing to clean up after a tool that is
+run many times in a row.
 
 ---
 
@@ -684,8 +689,8 @@ hands the tables to `resolve.py`; the text report is printed after the program's
 ### 6.1 Command line
 
 ```text
-python3.15t -m stinter run [--rate 64] [--out FILE] [--pin | --no-pin] [--no-repr] [--origins]
-                           [--min-share 0.01] -- <command…>
+python3.15t -m stinter run [--rate 64] [--out FILE] [--all] [--pin | --no-pin] [--no-repr]
+                           [--origins] [--min-share 0.01] -- <command…>
 python3.15t -m stinter report FILE.json [--all] [--json]
 python3.15t -m stinter try --immortal MODULE:NAME[.ATTR…] [--only] [--threads 1,2,4,8,16]
                            [--repeat 5] [--rate REGEX] -- <command with {threads}>
@@ -756,8 +761,36 @@ says so in its closing: "Hot objects were pinned (--pin), which can change how t
 runs."
 
 **The share is rounded down,** to a whole percent from 10% up and to a tenth below, because
-the line says "at least". **One part waits for the milestone that builds it:** until
-`report --all` exists the closing says the other objects "are not shown".
+the line says "at least".
+
+**`--all` lists what the closing only counts.** After the findings come the shared but
+uncontended objects, each with the lines a finding has and, where a finding has its advice,
+the thresholds it fell short of; then the short-lived objects, each by the type its samples
+saw:
+
+```text
+Shared but uncontended 2 of 18
+  Object      modern_di.scope.Scope  <Scope.APP: 1>
+  Held by     no module global
+  Shared by   16 threads, two or more of them at once in 100% of 10 ms windows
+  Cost        at least 0.8% of the threads' CPU time goes to dropping references to it
+              (24 ticks per drop; 24 when uncontended on this machine)
+  Touched at  resolver_compiler.py:321   container.scope == scope   16 threads   100% of samples   bytecode: COMPARE_OP
+  Short of    2.0x uncontended cost, 1% of CPU time
+
+Short-lived 1 of 2
+  Object      dict, gone before the program ended
+  Shared by   4 threads, two or more of them at once in 90% of 10 ms windows
+  Cost        at least 4% of the threads' CPU time goes to dropping references to it
+              (400 ticks per drop; 21 when uncontended on this machine)
+  Touched at  server.py:41   handle(request)   4 threads   100% of samples   bytecode: CALL
+```
+
+The closing then says they "are listed above". `run` takes `--all` as well as `report`, so
+"listed with --all" is true whether or not the run saved a file. A group with nothing in it
+is left out of the count ("3 shared but uncontended objects are listed with --all"), and the
+count is given when there is no finding too: a program that doesn't scale and has no finding
+is when a reader most wants to see what was shared.
 
 **The Test line** is printed for a finding a module global holds, since that is how `try`
 reaches an object. It is the command as it was run, with two changes. The module is named the
@@ -769,10 +802,26 @@ can't know how a program reports its throughput, so the line has no `--rate`: a 
 runs for a set time and prints a rate needs one added, and `try` says so when it measures
 wall time.
 
-**The JSON** (`stinter.report/1`) holds the run facts, the calibration, the thresholds, and per
-object: address, type, repr, holders, origin, threads, samples, overlap, cycles, cost share,
-lines (file, line, function, C caller, threads, share), related objects, fix ids, and the
-`try` command. It is versioned; fields are only added within `/1`.
+**The JSON** (`stinter.report/1`), which `run --out FILE` writes, holds the run facts, the
+calibration, the thresholds, and per object: address, type, repr, holders, origin, threads,
+samples, overlap, cycles, cost share, lines (file, line, function, C caller, threads, share),
+related objects, fix ids, and the `try` command. It is versioned; fields are only added
+within `/1`.
+
+- The run facts say where and when the numbers were taken: Stinter's and the interpreter's
+  versions, the command, the start time in UTC, the kernel (which names WSL2), the
+  architecture and the processor count.
+- The objects are in three lists, `findings`, `uncontended` and `short_lived`, with the same
+  keys in each; a short-lived object has nulls and empty lists where only a live object
+  could fill them in.
+- An address is a string in hexadecimal, because it is wider than the 53 bits a JSON number
+  keeps whole in most readers.
+- `origin` is the line that binds the global holding the object, until M2 records more.
+- `stinter report FILE` writes the text from the file's values and judges nothing again, so
+  it prints what the run printed, and a finding stays one under whatever thresholds a later
+  version applies. The figures that can be worked out from the rest (overlap, cost ratio,
+  cost share, each line's share) are there for other programs and are not read back.
+  `--json` prints the document itself, whole, keys a later version added included.
 
 ### 6.3 Thread hand-offs
 

@@ -141,12 +141,24 @@ windows and the drop count were built with the tap in M0.3.
   and M1.4 settle what the report should say about it. On 3.14.10 R1 scales and has no
   finding, and R2 has one at the edge of the thresholds or none.
 
-- [ ] **M1.2 — The JSON report.** `stinter run --out FILE` writes `stinter.report/1`;
+- [x] **M1.2 — The JSON report.** `stinter run --out FILE` writes `stinter.report/1`;
   `stinter report FILE [--all] [--json]` prints it again, with the uncontended and short-lived
   objects under `--all` (DESIGN.md §6.1, §6.2).
   **Test:** `stinter run --out r1.json -- python bench/r1_partial.py shared 2 16`, then
   `stinter report r1.json` prints the same report the run did, and `--all` lists the objects the
   closing counted.
+  Passed 2026-12-04 on WSL2 (CPython 3.15.2, Ryzen 9 8940HX, 16 threads, 2 seconds, processor
+  load 17 to 25% before the runs and 48% after). R1: `report r1.json` printed the run's report
+  to the character, one finding (at least 37% of the threads' CPU time, 1,128 ticks per drop
+  against 23); its closing counts nothing else, and `--all` adds nothing. R2, where there is
+  something to count: the closing says "18 shared but uncontended objects are listed with
+  --all", `report r2.json --all` lists 18, each with the thresholds it fell short of, and
+  ends "are listed above". A program that drops its hot objects before it ends, run with
+  `--no-pin`: `--all` lists its 4 short-lived objects by type and line. On 3.14.10 the saved
+  reports print the same as their runs too (R1 no finding; R2 no finding and 13 objects
+  under `--all`). Two things differ from the first design: nothing is written unless `--out`
+  names a file, and `run` takes `--all` as well, so the closing's "listed with --all" holds
+  with or without a file.
 
 - [ ] **M1.3 — The controls, and the thresholds set from them.** The pure-computation loop and
   the `ftscalingbench` benchmarks that scale to 8x or more join R1's per-thread control in

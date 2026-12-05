@@ -38,8 +38,9 @@ worth, `stinter curve` how a program scales, and `stinter doctor` checks the int
 [bench/results](bench/results/README.md) has the first numbers. Each finding says what share
 of the threads' CPU time went to dropping references to the object, at least, and what one
 drop cost beside an uncontended one timed on the same machine at start; an object that is
-shared but costs no more than that is not a finding. Not built yet: the JSON report and
-aarch64. Objects are named by matching the ones still alive when the program ends, so naming
+shared but costs no more than that is not a finding. `stinter run --out FILE` saves the
+report as JSON, `stinter report FILE` prints it again, and `--all` lists the objects that
+were shared but not fought over. Not built yet: aarch64. Objects are named by matching the ones still alive when the program ends, so naming
 them doesn't change how the program runs: the modern-di reproducer runs within 1% of its own
 speed under Stinter. An object the program drops before it ends has no name unless `--pin`
 keeps it alive, which can change the program's timing (that reproducer runs 50% faster
@@ -184,6 +185,37 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
    suggests, a partial per thread, is the program's `perthread` mode, and
    [bench/results](bench/results/README.md) has both curves.
 
+6. Keep a report. `--out` saves what the run found as JSON, and `report` prints it again
+   from the file, word for word what the run printed:
+
+   ```bash
+   uv run python -m stinter run --out r2.json -- python bench/r2_modern_di.py shared 2 16
+   ```
+
+   ```bash
+   uv run python -m stinter report r2.json --all
+   ```
+
+   This reproducer shares a good many objects that cost nothing to share. The report's last
+   paragraph counts them ("18 shared but uncontended objects are listed with --all", same
+   machine and day), and `--all` lists each one after the findings, with the thresholds it
+   fell short of:
+
+   ```text
+   Shared but uncontended 2 of 18
+     Object      modern_di.scope.Scope  <Scope.APP: 1>
+     Held by     no module global
+     Shared by   16 threads, two or more of them at once in 100% of 10 ms windows
+     Cost        at least 0.8% of the threads' CPU time goes to dropping references to it
+                 (24 ticks per drop; 24 when uncontended on this machine)
+     Touched at  resolver_compiler.py:321   container.scope == scope   16 threads   100% of samples   bytecode: COMPARE_OP
+     Short of    2.0x uncontended cost, 1% of CPU time
+   ```
+
+   `run` takes `--all` too. `report --json` prints the document itself: the format is
+   `stinter.report/1`, it says where and when the run was measured, and later versions only
+   add fields to it. Reading a file judges nothing again, so a finding stays a finding.
+
 ### Commands
 
 | Command | What it does |
@@ -193,6 +225,8 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
 | `uv run python -m stinter curve -- <command with {threads}>` | Measure a program at 1, 2, 4, 8 and 16 threads |
 | `uv run python -m stinter run -- python <program> <arguments>` | Run a program under the sampler and print the report |
 | `uv run python -m stinter run --pin -- python <program> <arguments>` | The same, keeping every hot object alive so that one the program drops can be named; this can change the program's timing |
+| `uv run python -m stinter run --out <file> -- python <program> <arguments>` | Run a program under the sampler, print the report and save it as JSON (`stinter.report/1`) |
+| `uv run python -m stinter report <file>` | Print a saved report again; `--all` also lists the objects that were shared but uncontended and the short-lived ones, `--json` prints the document |
 | `uv run python -m stinter try --immortal <module>:<NAME> -- <command with {threads}>` | Measure a program with and without one object's reference count being written |
 | `uv run python bench/r1_partial.py shared 2 8` | Run one reproducer once ([`bench/`](bench/README.md)) |
 | `uv run pytest` | Python tests |
