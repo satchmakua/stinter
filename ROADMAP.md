@@ -162,9 +162,11 @@ windows and the drop count were built with the tap in M0.3.
 
 - [ ] **M1.3 — The controls, and the thresholds set from them.** The pure-computation loop and
   the `ftscalingbench` benchmarks that scale to 8x or more join R1's per-thread control in
-  `bench/`; the five thresholds, and which figure the cost test reads (on R2 as it really runs
-  the median drop is uncontended and the mean is five to nine times that), are set from what
-  the controls and the reproducers measure. Two things the first runs showed belong here: R1
+  `bench/`; the five thresholds, and which figure the cost test reads, are set from what R1,
+  its per-thread control and those controls measure. R2 is not something the thresholds have
+  to catch: at its own speed it waits for locks and is M7's reproducer (DESIGN.md §9), and
+  until M7 "No reference-count contention found ... look at lock waits" is the right report
+  for it. Two things the first runs showed belong here: R1
   at 2 threads runs at a third of its one-thread rate with a median drop at the uncontended
   cost, so the median misses it; and a drop that is preempted is timed by the wall clock, so
   with more threads than processors "at least" may read high, which is not measured yet.
@@ -192,7 +194,7 @@ windows and the drop count were built with the tap in M0.3.
   own speed a drop on R2 costs one or two steps of the counter (47 or 48 ticks against 23),
   and from run to run the report has no finding, or one or two at the edge of the thresholds
   (the container, at least 1.4%). The singleton was the first finding only in the program the
-  pin made. What the report should say about R2 is M1.3's.
+  pin made. What R2 is a test of was settled the same day: lock waits, as M7's reproducer.
 
 - [ ] **M2 — Names and origins.** Holders through module globals and attributes, binding lines
   from `co_positions()`, thread hand-offs, `--origins`, related-object grouping, the fix
@@ -230,7 +232,9 @@ windows and the drop count were built with the tap in M0.3.
 ## After v1, in order
 
 - [ ] **M7 — Lock contention** on objects' own mutexes (hook `_PyCriticalSection_BeginSlow`
-  and `_PyMutex_LockTimed`).
+  and `_PyMutex_LockTimed`). Its reproducer is R2 (`bench/r2_modern_di.py shared`): at its own
+  speed its threads wait on the locks that failed lock-free slot reads fall back to
+  (DESIGN.md §9).
 - [ ] **M8 — Native Windows x86-64.**
 - [ ] **M9 — Attaching to a running process** with eBPF.
 

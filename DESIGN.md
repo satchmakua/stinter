@@ -444,11 +444,12 @@ first two and not all five is what the closing counts as "shared but uncontended
 uncontended 23 ticks). It started at 3.0 and is 2.0. On R1 the median drop costs 839 to 1,416
 ticks at 16 threads and 72 to 144 at 4, where 72 is 3.1 times the uncontended figure: too close
 to 3.0 to hold on a machine with four cores. The counter moves in steps of 24 ticks, so 2.0 is
-one whole step above uncontended, the smallest difference a median can show there. Two things
-it does not settle, both for M1.3. At 2 threads R1 runs at a third of its one-thread rate and
-its median drop still costs one step (the mean is 43 to 61 ticks, and the drops take 20% of the
-CPU time), so the median test misses it. And R2 as it runs without the pin has every median at
-one step while the means are five to nine times that.
+one whole step above uncontended, the smallest difference a median can show there. One thing
+it does not settle, for M1.3: at 2 threads R1 runs at a third of its one-thread rate and its
+median drop still costs one step (the mean is 43 to 61 ticks, and the drops take 20% of the
+CPU time), so the median test misses it. R2 as it runs without the pin also has every median
+at one step, with means five to nine times that, but R2 waits for locks and is M7's
+reproducer (section 9): the thresholds don't have to catch it.
 
 The per-thread copies from section 4.1 fail the second and third tests: one thread each, no
 overlap. These thresholds are starting values; M1 sets them from the benchmark and they are
@@ -948,12 +949,13 @@ immortal and the run fails with that reason, never with a curve that looks like 
 
 ### 7.1 Programs
 
-**Reproducers** (each has a known contended object, so they test G1):
+**Reproducers** (each has a known cause, so they test G1; R2's is lock waits, which M7
+measures):
 
 | Id | Program | Known contended object | Fix to apply |
 |---|---|---|---|
 | R1 | One shared `functools.partial` called in a loop (CPython [159157](https://github.com/python/cpython/issues/159157)), 3.15 | the partial, its `args`, `keywords`, `func` | a partial per thread over its own copy of `f` |
-| R2 | modern-di resolving one singleton from N threads ([435](https://github.com/modern-python/modern-di/issues/435)), pinned at the release current on 2026-08-30 | the singleton and the container's provider dict | resolve once per thread, or a `LocalWrapper` |
+| R2 | modern-di resolving one singleton from N threads ([435](https://github.com/modern-python/modern-di/issues/435)), pinned at the release current on 2026-08-30 | none among its reference counts: at its own speed the threads wait on the locks that failed lock-free slot reads fall back to (section 9). It is M7's lock-wait reproducer; until M7 the right report for it is "No reference-count contention found" | resolve once per thread, or a `LocalWrapper` |
 | R3 | Nearest neighbour over 10 million 3-D points ([forum](https://discuss.python.org/t/slower-performance-with-disable-gil-on-threaded-nearest-neighbor-benchmark-10m-points/95365), [code](https://github.com/basileMarchand/benchmark_python3.14_nogil)), time measured with `perf_counter` | `points` and `query_point`, handed to every thread | slices and copies, as Oscar Benjamin suggested |
 | R4 | The `ftscalingbench` benchmarks that report "slower" on 3.15.2 at 16 threads | whatever Stinter finds; each finding is checked by the immortal experiment | per finding |
 
@@ -978,8 +980,9 @@ shared by every request thread, which is the pattern that contends.
   chart, with the CPython version). Bare-metal figures are added in M5.
 - **Overhead target (G3):** with Stinter attached at the default rate, at most 5% fewer
   operations per second at 16 threads on R1, R2 and R3 (M0 accepts 10%).
-- **False findings (G2):** zero on every control. On R1 to R3, the first finding is the known
-  object (3 of 3). Every finding on R4 must raise throughput by at least 10% when its object is
+- **False findings (G2):** zero on every control. On R1 and R3, the first finding is the known
+  object (2 of 2). R2 is not counted here: its cause is lock waits, and until M7 measures
+  them its report has no finding, or one at the edge of the thresholds. Every finding on R4 must raise throughput by at least 10% when its object is
   made immortal, or it counts as a false finding; target zero.
 - **Hardware agreement (M5):** at least 9 of the hardware's top 10 contended objects on each
   reproducer are among Stinter's findings.
@@ -1009,14 +1012,16 @@ split.
   singleton is named, listed under the cache entry that holds it (*measured* on 3.15.2: both
   are sampled from 15 of the 16 threads, all but the one that owns them, and section 4.3 lists
   a hot object under the hot object that refers to it); the per-thread-copy control has no
-  finding; overhead at most 10%. Which R2 finding comes first is M1's to settle: without the
-  calibrated cost the cache entry and the container rank about the same, and their order
-  differs between my machine and a 4-core CI runner.
+  finding; overhead at most 10%. The R2 part held only in the program the pin made: at its
+  own speed R2 waits for locks (section 9), so it has left the reference-count Tests and is
+  M7's reproducer.
 - **M1: Contention, not sharing.** Four steps in [ROADMAP.md](ROADMAP.md): the calibration and
   the cost figure, the JSON report, the controls and the thresholds set from them, and naming
   without changing the program. Calibration, windows, the five thresholds set from the
   benchmark, the cost lower bound, the JSON report, drop counting, overhead under 5% in
-  either direction (the pin must not speed the program up either; section 9).
+  either direction (the pin must not speed the program up either; section 9). The thresholds,
+  and the figure the cost test reads, are set from R1, its per-thread control and the
+  `ftscalingbench` controls; R2 is not something they have to catch.
   **Number:** false findings on all controls (target 0) and overhead at 16 threads on R1 to R3.
 - **M2: Names and origins.** Holders through module globals and attributes, binding lines from
   `co_positions()`, thread hand-offs (6.3), `--origins`, related-object grouping, the fix
@@ -1039,7 +1044,8 @@ split.
 After v1, in order: **M7** lock contention on objects' own mutexes (hook
 `_PyCriticalSection_BeginSlow` and `_PyMutex_LockTimed`, both exported in 3.14.10 and 3.15.2,
 *measured*; a mutex inside an object header is at offset 10, so the object is the mutex address
-minus 10); **M8** native Windows x86-64; **M9** attaching to a running process with eBPF.
+minus 10; its reproducer is R2, `bench/r2_modern_di.py shared`, whose threads at its own speed
+wait on the locks that failed lock-free slot reads fall back to); **M8** native Windows x86-64; **M9** attaching to a running process with eBPF.
 
 M0 to M2 already make a useful tool for one person; M3 is what makes it worth a stranger's
 time.
@@ -1112,8 +1118,9 @@ time.
   together take about 9% of the CPU time, and the program spends its time waiting for the
   locks its failed lock-free reads fall back to. From run to run the report has no finding or
   one at the edge of the thresholds. "No reference-count contention found; look at lock
-  waits" is the right answer for it until lock waits are measured (M7). → M1.3 decides what R2
-  is a test of.
+  waits" is the right answer for it until lock waits are measured (M7). → Settled 2026-12-04:
+  R2 leaves M1's Test and is M7's lock-wait reproducer. M1.3 sets the thresholds from R1, its
+  per-thread control and the `ftscalingbench` controls.
 - **WSL2 numbers aren't bare-metal numbers.** Windows' hypervisor schedules WSL2's virtual
   CPUs, so timings are noisier than on bare metal. → Every chart says where it was measured; M5 adds
   bare-metal runs.
