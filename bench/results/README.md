@@ -100,5 +100,25 @@ report. With `--no-pin` R2 runs at its own speed:
 | Under Stinter | 1.62, 1.68 | +67%, +65% |
 | Under Stinter with `--no-pin` | 1.02, 1.03 | +5%, +1% |
 
-Why one more reference makes modern-di's resolve faster is not shown yet. My reading is in
-[DESIGN.md](../../DESIGN.md) section 9, with what the next milestone does about it.
+The cause is in [DESIGN.md](../../DESIGN.md) section 9: the interpreter's lock-free read
+gives up on an object whose shared count field is exactly zero, modern-di's slot reads then
+take a lock, and one more shared reference keeps the field off zero.
+
+### Naming without the pin
+
+Since then Stinter names objects by matching the ones still alive when the program ends, and
+pins only an object a pin can't change the reading of (DESIGN.md section 4.4). `--pin` is
+the old behaviour, for objects the program drops before it ends. Measured on 2026-12-04, same
+machine, CPython 3.15.2, 16 threads, 2 seconds, median of 5 interleaved runs, processor load
+11 to 28%, in millions of calls a second:
+
+| At 16 threads | R1, shared partial | R2 |
+|---|---|---|
+| On its own | 3.23 | 1.17 |
+| Under Stinter | 3.29 (+1.9%) | 1.18 (+0.9%) |
+| Under Stinter with `--no-pin` | 3.33 (+3.1%) | 1.13 (-3.4%) |
+| Under Stinter with `--pin` | 3.27 (+1.2%) | 1.75 (+50%) |
+
+R1's finding names `SHARED` and its three fields in every mode. At its own speed R2 has no
+finding, or one or two at the edge of the thresholds: its threads wait for locks more than
+they fight over counters.

@@ -368,7 +368,8 @@ original:                          (the displaced instructions, relocated)
    itself holds a reference to, on the frame's own thread; it is not an address kept for
    later, so section 4.4's rule stands. If the current frame runs no Python code (the
    interpreter's entry frame), the tap looks up to four frames further out.
-3. If the object is on the *hot list* and not yet pinned, pin it (section 4.4).
+3. If the object is on the *hot list*, not yet pinned, and a pin can't change how it is read,
+   pin it (section 4.4).
 4. Call the real function through the trampoline, read the time stamp counter again, and write
    one record to this thread's ring buffer.
 5. Reset the countdown to a random number drawn so that the average is N (a geometric
@@ -435,8 +436,9 @@ def is_finding(o: Sampled, base: Baseline, t: Thresholds = DEFAULT) -> bool:
     )
 ```
 
-Addresses that were never pinned are judged by the same five tests, so "passed the thresholds"
-means the same thing for an object with a name and one without.
+Addresses with no object to name are judged by the same five tests, so "passed the thresholds"
+means the same thing for an object with a name and one without. A named object that passes the
+first two and not all five is what the closing counts as "shared but uncontended".
 
 **What the cost ratio is set from** (*measured* on 2026-12-04, my Ryzen 9 8940HX under WSL2,
 uncontended 23 ticks). It started at 3.0 and is 2.0. On R1 the median drop costs 839 to 1,416
@@ -478,17 +480,51 @@ never tie a group together: they refer to nearly everything.
 
 ### 4.4 From an address to an object a person recognises
 
-The rule: **never turn an address into a Python object unless Stinter holds a reference to it.**
-Addresses get reused once an object is freed.
+Two rules. **Never turn an address into a Python object unless Stinter holds a reference to
+it:** addresses get reused once an object is freed. And **naming must not change how the
+program runs:** the first design kept every hot object alive with one more reference, and
+that reference alone made R2 run two thirds faster (section 9).
 
-1. **Pin on first heat.** When an object passes `MIN_SAMPLES` with two or more threads, the
-   collector puts its address on the hot list (at most 256 entries). The next sampled call on
-   that object, which happens before the real decrement, so the object is certainly alive, adds
-   one shared reference with the same atomic add `Py_INCREF` uses and records the pointer as
-   pinned. Pinned objects stay alive until the report is written, then are released. Side
-   effect: up to 256 objects live a little longer than they would have. `--no-pin` turns it off.
-2. **Identity at report time** (at exit, or on Ctrl+C, with sampling stopped), for each pinned
-   object, inside the target interpreter:
+1. **Match at the end.** When the program has ended and sampling has stopped, Stinter lists
+   every object the garbage collector tracks (`gc.get_objects()`, taken before anything else
+   is built, so that nothing Stinter makes lands on a dead object's address) and compares each
+   one's `id()` with the sampled addresses. What the collector doesn't track (strings,
+   numbers, tuples of them) is reached from what refers to it. A match counts only when the
+   object's type is the one every sample saw at that address. No address is followed: every
+   object compared is one Stinter already holds a reference to. Nothing is done while the
+   program runs, so the program runs as it would alone. Only addresses that passed
+   `MIN_SAMPLES` with two or more threads are matched, the ones a report could show.
+   *Measured* on a heap of a million tracked objects: 0.10 seconds for the comparison, and
+   1.4 to 2.8 seconds more for the walk to untracked objects, which is made only when a hot
+   address is still unmatched and held a type the collector may leave untracked. All of it
+   comes after the program's last line.
+
+   Two things this can't do. It can't name an object the program dropped before it ended. And
+   it can't tell an object from an earlier one of the same type that lived at the same address
+   and died during the run: that one's samples are counted with it. The lines in the report
+   come from the samples, so they are right either way; the name, the holder and the look are
+   those of the object alive at the end.
+2. **Pin where it is harmless.** When an object passes `MIN_SAMPLES` with two or more threads,
+   the collector puts its address on the hot list (at most 256 entries). The next sampled call
+   on that object, which happens before the real decrement, so the object is certainly alive,
+   looks at the object's shared count field. If a flag is set there, it adds one shared
+   reference with the same atomic add `Py_INCREF` uses and records the pointer as pinned.
+   The flags (maybe weakly referenced, queued, merged) only move forward while an object is
+   alive, so a field with a flag set never reads zero again, and zero is the one value that
+   changes what the interpreter does: its lock-free read gives up on a field that is exactly
+   zero (`_Py_TryIncRefShared` in
+   [pycore_object.h](https://github.com/python/cpython/blob/3.15/Include/internal/pycore_object.h)).
+   A pin on a flagged object therefore changes no read, and a pin on an unflagged one would,
+   so the unflagged one is left alone. A pinned object stays alive until the report is
+   written, then is released: it is named even if the program drops it, and its address can't
+   be reused from the pin on. Side effect: up to 256 objects live a little longer than they
+   would have. `--no-pin` takes no reference at all.
+3. **`--pin` pins every hot object,** flagged or not. It is for the program whose hot objects
+   are built in a function, shared, and dropped before the end, so that the match finds
+   nothing. The report then says it was made that way, because the program measured may not
+   be the program as it runs alone.
+4. **Identity at report time** (at exit, or on Ctrl+C, with sampling stopped), for each object
+   matched or pinned, inside the target interpreter:
    - **Type**: `type(obj).__module__` and `__qualname__`.
    - **A short look**: `reprlib.repr` with a 60-character limit, so `(1,)` or `{}` reads as itself
      but no secret prints in full. `--no-repr` turns it off.
@@ -502,12 +538,12 @@ Addresses get reused once an object is freed.
      for objects handed to threads, the line of the `Thread(...)` or `executor.submit(...)` call
      that passed them in (section 6.3); otherwise "created at: not recorded; rerun with
      `--origins`".
-3. **`--origins`**: a second run with `tracemalloc` started at interpreter startup, one frame
+5. **`--origins`**: a second run with `tracemalloc` started at interpreter startup, one frame
    deep, matching objects by type and holder to the first run's findings, then
    `tracemalloc.get_object_traceback(obj)` for the creation line. A separate run, because
    `tracemalloc` takes a lock on every allocation while it is on and would distort the
    contention being measured.
-4. **The lines that touch it.** Each sample carries a code object's address and the offset of
+6. **The lines that touch it.** Each sample carries a code object's address and the offset of
    the instruction that was running. Code objects are long-lived and use deferred reference
    counting; at report time the address is matched by `id()` against the code objects in
    `gc.get_objects()` (the free-threaded collector tracks them all), then the offset becomes a
@@ -515,11 +551,11 @@ Addresses get reused once an object is freed.
    function name from the symbol table of the file it was loaded from, so the report can say
    "inside C: `partial_vectorcall`", which is how a person tells their own code from the
    interpreter's.
-5. **Objects that died before pinning**: reported by type alone, with their lines, under "short-
-   lived objects", never as a finding with a name. The type is found the same way as a code
-   object, by matching the sampled type address against the `id()` of live types. An address
-   whose samples saw two different types was freed and reused during the run; it is listed
-   without a type, and a pin on it is not trusted to speak for the samples.
+7. **Objects with nothing left to name**: reported by type alone, with their lines, under
+   "short-lived objects", never as a finding with a name. The type is found the same way as a
+   code object, by matching the sampled type address against the `id()` of live types. An
+   address whose samples saw two different types was freed and reused during the run; it is
+   listed without a type, and no object at it is trusted to speak for the samples.
 
 ### 4.5 The hardware cross-check (M5)
 
@@ -604,7 +640,7 @@ stinter/
     _boot.py        loads the tap, records thread hand-offs, runs the program in-process
     interpreter.py  which interpreters are supported, and what the rest are told
     doctor.py       the doctor's report and verdict
-    resolve.py      pinned pointers to objects, holders, creation sites, lines
+    resolve.py      addresses to objects (matched at the end, or pinned), holders, lines
     findings.py     thresholds, grouping, the cost figure
     fixes.py        the fix catalogue (section 6.4)
     report.py       text and JSON
@@ -648,7 +684,7 @@ hands the tables to `resolve.py`; the text report is printed after the program's
 ### 6.1 Command line
 
 ```text
-python3.15t -m stinter run [--rate 64] [--out FILE] [--no-pin] [--no-repr] [--origins]
+python3.15t -m stinter run [--rate 64] [--out FILE] [--pin | --no-pin] [--no-repr] [--origins]
                            [--min-share 0.01] -- <command…>
 python3.15t -m stinter report FILE.json [--all] [--json]
 python3.15t -m stinter try --immortal MODULE:NAME[.ATTR…] [--only] [--threads 1,2,4,8,16]
@@ -712,9 +748,12 @@ what the tap counts; it says "this object's fields" when the samples were of the
 `inside C: name` for a C function, or `bytecode: OPERATION` when it was the interpreter's own
 handler for one of the program's bytecode operations (they appear in the symbol table as
 `_TAIL_CALL_<OPERATION>`), in which case there is no Note, since no C function is at fault. When
-objects passed the thresholds but none could be kept alive to be named (`--no-pin`, or objects
-too short-lived to pin), the report says "No finding has a name" with the busiest one's type and
-line, never "nothing found".
+objects passed the thresholds but none was left to name, the report says "No finding has a
+name: 2 objects passed the thresholds but didn't outlive the run, so nothing was left to name",
+gives the busiest one's type and line, and ends "--pin keeps such objects alive to be named, and
+can change how the program runs." It never says "nothing found". A report made with `--pin`
+says so in its closing: "Hot objects were pinned (--pin), which can change how the program
+runs."
 
 **The share is rounded down,** to a whole percent from 10% up and to a tenth below, because
 the line says "at least". **One part waits for the milestone that builds it:** until
@@ -990,14 +1029,13 @@ time.
 - **Patching machine code in someone's process.** A bug crashes their program. → Refusal over
   risk (6.7), the trampoline tested against the real bytes of every supported build, and a
   plain-language `doctor`. `--dry-run` loads and checks without patching.
-- **Pinning changes object lifetimes** for up to 256 objects. → Documented, `--no-pin`, and
-  pinned objects are released before the report returns.
-- **Pinning can change how fast the program runs.** *Measured* on 2026-12-04 ([bench/results](bench/results/README.md)):
-  with the tap on, R2 at 16 threads ran about 70% *faster* than on its own, and with
-  `--no-pin` it ran at its own speed, so the pin is the cause. A pin is one more shared
-  reference, and plain references taken from another thread to the objects under `CONTAINER`,
-  with no Stinter in the process, did much the same. The reason, *measured* the same day with
-  no Stinter in the process (16 threads, 3.2 million resolves): CPython's lock-free read gives
+- **Pinning changes object lifetimes** for up to 256 objects. → By default only objects a pin
+  can't change the reading of are pinned (4.4); `--no-pin` pins none; pinned objects are
+  released before the report returns.
+- **Pinning changed how fast the program ran.** *Measured* on 2026-12-04
+  ([bench/results](bench/results/README.md)): with every hot object pinned, R2 at 16 threads
+  ran about two thirds *faster* than on its own. The reason, *measured* the same day with no
+  Stinter in the process (16 threads, 3.2 million resolves): CPython's lock-free read gives
   up on an object whose shared count field is exactly zero (`_Py_TryIncRefShared` in
   [pycore_object.h](https://github.com/python/cpython/blob/3.15/Include/internal/pycore_object.h)).
   modern-di's classes use `__slots__`, a slot read that gives up takes the holder's lock, and
@@ -1007,12 +1045,26 @@ time.
   when it is counted in the shared field, where a pin puts it, the field never returns to zero:
   2,160 `sched_yield` calls and 1.68 million resolves a second. No single object carries it
   (the largest alone is worth 18%). An object whose flag bits are already set is not affected,
-  since its field is never zero. R1 is not affected: nothing there is read that way. So on a
-  program like R2 the profile after the pin is of a program that behaves better than the one
-  being asked about: with `--no-pin` every R2 object's median drop costs what an uncontended
-  one does. → M1.4 settles it: its overhead target counts a change in either direction, and
-  until then the report is to be read with this in mind and `--no-pin` shows the unpinned
-  behaviour.
+  since its field is never zero. R1 is not affected: nothing there is read that way.
+  → Settled in M1.4 (4.4): objects are named by matching what is alive at the end, and only an
+  object with a flag set is pinned. *Measured* after the change, median of 5 runs at 16
+  threads: R2 at 1.17 million resolves a second on its own, 1.18 under Stinter, 1.13 with
+  `--no-pin`, and 1.75 with `--pin`, which is why a report made with `--pin` says so.
+- **A name matched at the end can stand for more than one object.** If an object of the same
+  type lived at the same address earlier in the run and died, its samples are counted with
+  the one alive at the end (4.4). The lines are right either way; the name may be a sibling's.
+  A pin rules it out from the moment it lands, for the objects that can be pinned harmlessly
+  and for all of them with `--pin`. → Open. The interpreter can report every object's death
+  (`PyRefTracer_SetTracer`, 3.13 and later), which would let the tap mark a hot address whose
+  object died; it costs a call on every allocation and release, so it waits until a real
+  program shows the wrong name.
+- **R2 is not a reference-count problem at its own speed.** *Measured* on 2026-12-04: without
+  pins every R2 object's median drop costs one or two steps of the counter, the objects
+  together take about 9% of the CPU time, and the program spends its time waiting for the
+  locks its failed lock-free reads fall back to. From run to run the report has no finding or
+  one at the edge of the thresholds. "No reference-count contention found; look at lock
+  waits" is the right answer for it until lock waits are measured (M7). → M1.3 decides what R2
+  is a test of.
 - **WSL2 numbers aren't bare-metal numbers.** Windows' hypervisor schedules WSL2's virtual
   CPUs, so timings are noisier than on bare metal. → Every chart says where it was measured; M5 adds
   bare-metal runs.

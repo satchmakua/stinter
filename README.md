@@ -39,9 +39,11 @@ worth, `stinter curve` how a program scales, and `stinter doctor` checks the int
 of the threads' CPU time went to dropping references to the object, at least, and what one
 drop cost beside an uncontended one timed on the same machine at start; an object that is
 shared but costs no more than that is not a finding. Not built yet: the JSON report and
-aarch64. One known defect: keeping a sampled object alive to name it can make a program run
-faster than it does on its own (the modern-di reproducer, by about two thirds), and the report
-is then of the faster program; `--no-pin` avoids it, at the price of names.
+aarch64. Objects are named by matching the ones still alive when the program ends, so naming
+them doesn't change how the program runs: the modern-di reproducer runs within 1% of its own
+speed under Stinter. An object the program drops before it ends has no name unless `--pin`
+keeps it alive, which can change the program's timing (that reproducer runs 50% faster
+with it), and the report says when it was made that way.
 [ROADMAP.md](ROADMAP.md) has the order.
 
 ---
@@ -190,6 +192,7 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
 | `uv run python -m stinter doctor` | Check the interpreter |
 | `uv run python -m stinter curve -- <command with {threads}>` | Measure a program at 1, 2, 4, 8 and 16 threads |
 | `uv run python -m stinter run -- python <program> <arguments>` | Run a program under the sampler and print the report |
+| `uv run python -m stinter run --pin -- python <program> <arguments>` | The same, keeping every hot object alive so that one the program drops can be named; this can change the program's timing |
 | `uv run python -m stinter try --immortal <module>:<NAME> -- <command with {threads}>` | Measure a program with and without one object's reference count being written |
 | `uv run python bench/r1_partial.py shared 2 8` | Run one reproducer once ([`bench/`](bench/README.md)) |
 | `uv run pytest` | Python tests |

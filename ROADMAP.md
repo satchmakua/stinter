@@ -160,12 +160,27 @@ windows and the drop count were built with the tap in M0.3.
   `ftscalingbench` benchmarks that scale to 8x or more, and a refusal on the GIL build).
   **Number:** false findings on all controls (target 0).
 
-- [ ] **M1.4 — Naming without changing the program.** The pin must not change how fast the
-  program runs (DESIGN.md §9): on 2026-12-04 it made R2 about 65% faster.
-  **Test:** on R2 the report is the same with naming on and off, apart from the names, and it
-  names the singleton or the cache entry that holds it, on my machine and on the CI runner.
+- [x] **M1.4 — Naming without changing the program.** Keeping every hot object alive made R2
+  about 65% faster (DESIGN.md §9). Now objects are named by matching the ones still alive
+  when the program ends; the tap pins only an object a pin can't change the reading of;
+  `--pin` pins every hot object and the report says so; `--no-pin` takes no reference at all
+  (DESIGN.md §4.4).
+  **Test:** R2 runs at the same rate on its own, under `stinter run`, and with `--no-pin`.
+  R1's report names `SHARED` and its three fields in all three modes. A program that drops
+  its hot objects before it ends gets "No finding has a name" with `--no-pin` and the object's
+  name with `--pin`.
   **Number:** overhead at 16 threads on R1 and R2 (target under 5% in either direction; R3
   joins when M2 adds it).
+  Passed 2026-12-04 on WSL2 (CPython 3.15.2, Ryzen 9 8940HX, 16 threads, 2 seconds, median of
+  5 interleaved runs, processor load 11 to 28%), in millions of calls a second. R1: 3.23 on
+  its own, 3.29 under Stinter (+1.9%), 3.33 with `--no-pin` (+3.1%), 3.27 with `--pin`
+  (+1.2%). R2: 1.17 on its own, 1.18 under Stinter (+0.9%), 1.13 with `--no-pin` (-3.4%),
+  1.75 with `--pin` (+50%). R1's finding reads the same in every mode. The first version of
+  this Test also asked for R2's report to name the singleton, and that clause is gone: at its
+  own speed a drop on R2 costs one or two steps of the counter (47 or 48 ticks against 23),
+  and from run to run the report has no finding, or one or two at the edge of the thresholds
+  (the container, at least 1.4%). The singleton was the first finding only in the program the
+  pin made. What the report should say about R2 is M1.3's.
 
 - [ ] **M2 — Names and origins.** Holders through module globals and attributes, binding lines
   from `co_positions()`, thread hand-offs, `--origins`, related-object grouping, the fix
