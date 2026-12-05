@@ -421,6 +421,16 @@ pub fn arm(state: State, original: usize) -> Result<(), Box<State>> {
     Ok(())
 }
 
+/// The hooked function as it was before the patch, or `None` before [`arm`].
+#[must_use]
+pub fn original() -> Option<extern "C" fn(*mut u8) -> u64> {
+    let address = ORIGINAL.load(Ordering::SeqCst);
+    // SAFETY: a non-zero address was stored by `arm`: the function's displaced entry,
+    // which takes the same one argument the function does.
+    (address != 0)
+        .then(|| unsafe { std::mem::transmute::<usize, extern "C" fn(*mut u8) -> u64>(address) })
+}
+
 /// What the hook was armed with, or `None` before [`arm`].
 #[must_use]
 pub fn state() -> Option<&'static State> {

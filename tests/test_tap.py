@@ -116,6 +116,13 @@ def test_the_tap_sees_what_r2_shares_on_both_versions() -> None:
     assert scope["threads"] == 8
     assert scope["overlap_windows"] >= 0.5 * scope["windows"]
 
+    # The tap timed its uncontended decrements before it patched anything, and kept the
+    # clocks the cost figures need. A timed call costs at least what the timing does.
+    assert snapshot["calibration_calls"] == 100_000
+    assert 0 < snapshot["timer_cycles"] <= snapshot["uncontended_cycles"]
+    assert snapshot["cpu_seconds"] > 0
+    assert snapshot["ticks_per_second"] > 1e6
+
 
 def test_the_per_thread_control_shares_nothing_worth_sampling() -> None:
     snapshot = under_tap("perthread", 8)["snapshot"]

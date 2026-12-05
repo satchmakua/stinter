@@ -4,12 +4,14 @@
 //! starts the collector thread. If any check fails it changes nothing and says why, and
 //! the program runs unprofiled (DESIGN.md §6.7). A process starts the tap at most once.
 
+use std::arch::x86_64::_rdtsc;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use crate::calibrate::{self, Calibration};
 use crate::collector::{Site, Tables};
 use crate::hook::{self, State};
 use crate::hot::HotList;
@@ -87,8 +89,59 @@ pub struct Snapshot {
     pub tracked: usize,
     /// How many distinct threads were sampled at least once.
     pub threads: usize,
+    /// What an uncontended decrement and the timing itself cost here; zeroes if the
+    /// tap never started.
+    pub calibration: Calibration,
+    /// The CPU time every thread of the process used, together, from start to stop (or
+    /// to now, while running), in seconds.
+    pub cpu_seconds: f64,
+    /// How many time stamp ticks one second is, measured over the same span.
+    pub ticks_per_second: f64,
     /// The most sampled objects, most first.
     pub objects: Vec<ObjectRow>,
+}
+
+/// The clocks the cost figures need, read together.
+#[derive(Debug, Clone, Copy)]
+struct Clocks {
+    /// The CPU time of every thread of the process, in seconds.
+    cpu: f64,
+    /// A steady wall clock, in seconds.
+    wall: f64,
+    /// The time stamp counter.
+    tsc: u64,
+}
+
+impl Clocks {
+    /// Reads all three now.
+    fn now() -> Self {
+        let read = |clock| {
+            let mut time = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: `time` is a valid timespec to write to, and both clocks named
+            // below exist on every Linux this builds for.
+            unsafe { libc::clock_gettime(clock, &raw mut time) };
+            time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
+        };
+        Self {
+            cpu: read(libc::CLOCK_PROCESS_CPUTIME_ID),
+            wall: read(libc::CLOCK_MONOTONIC),
+            // SAFETY: reading the time stamp counter has no preconditions.
+            tsc: unsafe { _rdtsc() },
+        }
+    }
+
+    /// The CPU seconds used since `began`, and the ticks one second took over that span.
+    fn since(self, began: Self) -> (f64, f64) {
+        let wall = self.wall - began.wall;
+        let ticks = self.tsc.wrapping_sub(began.tsc) as f64;
+        (
+            (self.cpu - began.cpu).max(0.0),
+            if wall > 0.0 { ticks / wall } else { 0.0 },
+        )
+    }
 }
 
 /// Where the tap is in its one life.
@@ -98,10 +151,15 @@ enum Stage {
         stop: Arc<AtomicBool>,
         collector: JoinHandle<()>,
         rate: u32,
+        calibration: Calibration,
+        began: Clocks,
         _patch: Patch,
     },
     Stopped {
         rate: u32,
+        calibration: Calibration,
+        cpu_seconds: f64,
+        ticks_per_second: f64,
         _patch: Patch,
     },
 }
@@ -173,12 +231,20 @@ extern "C" fn in_forked_child() {
 /// With `pin`, objects sampled often from several threads are kept alive until
 /// [`take_pinned`] hands them over (DESIGN.md §4.4).
 ///
+/// Once every check has passed and before the patch is written, the uncontended cost
+/// of a decrement is timed on `probe` (DESIGN.md §4.3); its count ends where it began.
+///
 /// # Errors
 ///
 /// A sentence saying why the tap can't start: it already ran in this process, another
 /// thread exists, an interpreter internal isn't where it is expected, or the entry
 /// can't be patched. Nothing in the process is changed in that case.
-pub fn start(rate: u32, pin: bool) -> Result<(), String> {
+///
+/// # Safety
+///
+/// `probe` must be a live free-threaded Python object that the caller holds a
+/// reference to for the whole call and that no other thread can reach.
+pub unsafe fn start(rate: u32, pin: bool, probe: *mut u8) -> Result<(), String> {
     let mut stage = lock(&STAGE);
     if !matches!(*stage, Stage::Never) {
         return Err("the tap has already been started once in this process".into());
@@ -233,6 +299,12 @@ pub fn start(rate: u32, pin: bool) -> Result<(), String> {
     PINNING.store(pin, Ordering::Relaxed);
     hook::arm(state, prepared.original())
         .map_err(|_| String::from("the hook was already armed in this process"))?;
+    let decrement =
+        hook::original().ok_or_else(|| String::from("the hook lost the original function"))?;
+    // SAFETY: the caller vouches for `probe`, and `decrement` is the function's
+    // displaced entry in the trampoline, which runs `_Py_DecRefShared` in full. The
+    // patch isn't written yet, so the hook doesn't see these calls.
+    let calibration = unsafe { calibrate::measure(decrement, probe, calibrate::CALLS) };
     // SAFETY: this is the only thread (checked above), so nothing else can be running
     // the function's first bytes; and this code is in the tap's library, not in the
     // interpreter's page.
@@ -261,6 +333,8 @@ pub fn start(rate: u32, pin: bool) -> Result<(), String> {
         stop,
         collector,
         rate,
+        calibration,
+        began: Clocks::now(),
         _patch: patch,
     };
     Ok(())
@@ -276,12 +350,15 @@ pub fn stop() -> bool {
         stop,
         collector,
         rate,
+        calibration,
+        began,
         _patch,
     } = std::mem::replace(&mut *stage, Stage::Never)
     else {
         return false;
     };
     hook::set_active(false);
+    let (cpu_seconds, ticks_per_second) = Clocks::now().since(began);
     stop.store(true, Ordering::Relaxed);
     // A collector that panicked has nothing more to give; the tables hold the rest.
     let _ = collector.join();
@@ -289,7 +366,13 @@ pub fn stop() -> bool {
     if let Some(state) = hook::state() {
         drain(&state.pool, &state.hot);
     }
-    *stage = Stage::Stopped { rate, _patch };
+    *stage = Stage::Stopped {
+        rate,
+        calibration,
+        cpu_seconds,
+        ticks_per_second,
+        _patch,
+    };
     true
 }
 
@@ -307,10 +390,31 @@ pub fn take_pinned() -> Vec<usize> {
 /// Returns what the tap has seen so far: totals, and the `limit` most sampled objects.
 #[must_use]
 pub fn snapshot(limit: usize) -> Snapshot {
-    let (rate, running) = match &*lock(&STAGE) {
-        Stage::Never => (0, false),
-        Stage::Running { rate, .. } => (*rate, true),
-        Stage::Stopped { rate, .. } => (*rate, false),
+    let never = Calibration {
+        uncontended: 0,
+        timer: 0,
+        calls: 0,
+    };
+    let (rate, running, calibration, (cpu_seconds, ticks_per_second)) = match &*lock(&STAGE) {
+        Stage::Never => (0, false, never, (0.0, 0.0)),
+        Stage::Running {
+            rate,
+            calibration,
+            began,
+            ..
+        } => (*rate, true, *calibration, Clocks::now().since(*began)),
+        Stage::Stopped {
+            rate,
+            calibration,
+            cpu_seconds,
+            ticks_per_second,
+            ..
+        } => (
+            *rate,
+            false,
+            *calibration,
+            (*cpu_seconds, *ticks_per_second),
+        ),
     };
     let dropped =
         hook::state().map_or(0, |state| state.pool.dropped()) + hook::dropped_without_ring();
@@ -357,6 +461,9 @@ pub fn snapshot(limit: usize) -> Snapshot {
         untracked: tables.untracked,
         tracked: tables.len(),
         threads: tables.threads.len(),
+        calibration,
+        cpu_seconds,
+        ticks_per_second,
         objects,
     }
 }
@@ -367,8 +474,12 @@ mod tests {
 
     #[test]
     fn outside_python_the_tap_refuses_and_changes_nothing() {
-        // The test binary has several threads and no interpreter: either is a refusal.
-        let reason = start(DEFAULT_RATE, true).unwrap_err();
+        // The test binary has several threads and no interpreter: either is a refusal,
+        // and both come before the probe is touched.
+        let mut probe = [0u64; 4];
+        // SAFETY: the buffer is shaped like an object header and only this test sees it.
+        let reason = unsafe { start(DEFAULT_RATE, true, probe.as_mut_ptr().cast()) }.unwrap_err();
+        assert_eq!(probe, [0; 4]);
         assert!(
             reason.contains("threads are already running") || reason.contains("doesn't export"),
             "{reason}"
@@ -376,17 +487,17 @@ mod tests {
         assert!(!stop());
         let snapshot = snapshot(10);
         assert_eq!((snapshot.rate, snapshot.running), (0, false));
+        assert_eq!((snapshot.calibration.calls, snapshot.cpu_seconds), (0, 0.0));
         assert!(take_pinned().is_empty());
     }
 
     #[test]
     fn a_rate_out_of_range_is_refused() {
+        let mut probe = [0u64; 4];
         for rate in [0, MAX_RATE + 1] {
-            assert!(
-                start(rate, true)
-                    .unwrap_err()
-                    .contains("sampling rate must be between")
-            );
+            // SAFETY: as in the test above; a refused rate never reaches the probe.
+            let reason = unsafe { start(rate, true, probe.as_mut_ptr().cast()) }.unwrap_err();
+            assert!(reason.contains("sampling rate must be between"), "{reason}");
         }
     }
 
@@ -397,5 +508,22 @@ mod tests {
         assert!(is_alive(me));
         assert!(!is_alive(0x3fff_fff0));
         assert!(thread_count().unwrap() >= 1);
+    }
+
+    #[test]
+    fn the_clocks_measure_a_span() {
+        let began = Clocks::now();
+        // Burn a little CPU so every clock moves.
+        let mut sum = 0u64;
+        for step in 0..2_000_000u64 {
+            sum = sum.wrapping_add(std::hint::black_box(step));
+        }
+        std::hint::black_box(sum);
+        let (cpu_seconds, ticks_per_second) = Clocks::now().since(began);
+        assert!(cpu_seconds >= 0.0);
+        // Any processor this runs on counts faster than a million ticks a second.
+        assert!(ticks_per_second > 1e6, "{ticks_per_second}");
+        // A span of no time has no rate to give.
+        assert_eq!(began.since(began), (0.0, 0.0));
     }
 }

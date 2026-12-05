@@ -69,6 +69,14 @@ class Snapshot(TypedDict):
         untracked: Samples ignored because too many addresses were already tracked.
         tracked: How many object addresses are tracked.
         threads: How many distinct threads were sampled at least once.
+        uncontended_cycles: The median time stamp ticks of one decrement with nobody
+            else on the object, timed at start the way a sample is; 0 if the tap never
+            started.
+        timer_cycles: The median ticks the timing itself adds to a sample.
+        calibration_calls: How many decrements the calibration timed.
+        cpu_seconds: The CPU time all the process's threads used from start to stop,
+            or to now while the tap runs.
+        ticks_per_second: How many time stamp ticks one second took over that span.
         objects: The most sampled objects, most first.
     """
 
@@ -79,6 +87,11 @@ class Snapshot(TypedDict):
     untracked: int
     tracked: int
     threads: int
+    uncontended_cycles: int
+    timer_cycles: int
+    calibration_calls: int
+    cpu_seconds: float
+    ticks_per_second: float
     objects: list[ObjectRow]
 
 def function_at(address: int) -> str | None:

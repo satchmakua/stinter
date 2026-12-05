@@ -20,6 +20,8 @@ compile_error!(
     "Stinter's tap builds on Linux only (DESIGN.md §3.2). On Windows, build inside WSL2."
 );
 
+#[cfg(target_arch = "x86_64")]
+pub mod calibrate;
 pub mod collector;
 #[cfg(target_arch = "x86_64")]
 pub mod hook;
@@ -133,6 +135,9 @@ mod tap_module {
     /// `take_pinned` hands them over. Raises `RuntimeError` with the reason when the
     /// tap can't start; nothing in the process is changed then. See
     /// [`crate::tap::start`].
+    ///
+    /// The tap times its uncontended decrements on a fresh list made here, which only
+    /// this thread ever sees (DESIGN.md §4.3).
     #[cfg(target_arch = "x86_64")]
     #[pyfunction]
     #[pyo3(signature = (rate = crate::tap::DEFAULT_RATE, pin = true))]
@@ -143,7 +148,11 @@ mod tap_module {
                  header should have it",
             ));
         }
-        crate::tap::start(rate, pin).map_err(pyo3::exceptions::PyRuntimeError::new_err)
+        let probe = PyList::empty(py);
+        // SAFETY: `probe` is a live object this thread holds a reference to until the
+        // call returns, and no other thread can reach it.
+        unsafe { crate::tap::start(rate, pin, probe.as_ptr().cast()) }
+            .map_err(pyo3::exceptions::PyRuntimeError::new_err)
     }
 
     /// Returns the objects pinned since the last call, keyed by address.
@@ -209,6 +218,11 @@ mod tap_module {
         result.set_item("untracked", seen.untracked)?;
         result.set_item("tracked", seen.tracked)?;
         result.set_item("threads", seen.threads)?;
+        result.set_item("uncontended_cycles", seen.calibration.uncontended)?;
+        result.set_item("timer_cycles", seen.calibration.timer)?;
+        result.set_item("calibration_calls", seen.calibration.calls)?;
+        result.set_item("cpu_seconds", seen.cpu_seconds)?;
+        result.set_item("ticks_per_second", seen.ticks_per_second)?;
         result.set_item("objects", objects)?;
         Ok(result)
     }
