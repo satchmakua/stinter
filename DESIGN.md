@@ -866,10 +866,12 @@ split.
   **Number:** R1 at 16 threads, before and after (0.17x and about 8.8x on my machine), with the
   report naming `SHARED` first. **Test:** the report's first finding on R1 is the partial bound
   to `SHARED`, with the line of the call in the worker loop and `partial_vectorcall`; on R2, the
-  cache entry that holds the singleton, with the singleton listed under it (*measured* on
-  3.15.2: both are sampled from 15 of the 16 threads, all but the one that owns them, and
-  section 4.3 lists a hot object under the hot object that refers to it); the per-thread-copy control has no finding; overhead
-  at most 10%.
+  singleton is named, listed under the cache entry that holds it (*measured* on 3.15.2: both
+  are sampled from 15 of the 16 threads, all but the one that owns them, and section 4.3 lists
+  a hot object under the hot object that refers to it); the per-thread-copy control has no
+  finding; overhead at most 10%. Which R2 finding comes first is M1's to settle: without the
+  calibrated cost the cache entry and the container rank about the same, and their order
+  differs between my machine and a 4-core CI runner.
 - **M1: Contention, not sharing.** Calibration, windows, the five thresholds set from the
   benchmark, the cost lower bound, the JSON report, drop counting, overhead under 5%.
   **Number:** false findings on all controls (target 0) and overhead at 16 threads on R1 to R3.

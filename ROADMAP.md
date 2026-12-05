@@ -83,20 +83,22 @@ short for `uv run python -m stinter`.
   including the "nothing found" wording.
   **Test:** `stinter run -- python bench/r1_partial.py shared 2 16` prints `Finding 1 of 1` naming
   the partial bound to `SHARED`, with the worker loop's line and `partial_vectorcall`; on R2 the
-  first finding is the cache entry that holds the singleton, with the singleton listed under
-  it; the per-thread control prints no finding.
+  report names the singleton, listed under the cache entry that holds it, and the container
+  bound to `CONTAINER`; the per-thread control prints no finding.
   Passed 2026-12-04 on WSL2 (CPython 3.15.2, Ryzen 9 8940HX, 16 threads, 2 seconds). R1: one
   finding, `functools.partial(<function f>, 1)` held by the global `SHARED` set at
   `r1_partial.py` line 34, 16 threads, two or more at once in 100% of windows, 648 ticks a drop,
   touched at line 54 (`SHARED()`, every sample) inside `partial_vectorcall`, its `.args`,
   `.func` and `.keywords` listed under it, no samples dropped. The per-thread control: "No
-  reference-count contention found". R2: the first finding is modern-di's `CacheItem` with
-  `its .cache (__main__.Service object)` under it, in 6 runs of 6; the second is the container
-  bound to `CONTAINER`. The Test first said "the first finding is the singleton"; the singleton
-  and the cache entry that holds it are both hot, and DESIGN.md §4.3 lists the one under the
-  other. R2 prints 15 findings, 13 of them at 24 ticks a drop, the counter's floor: shared, not
-  fought over. Telling those apart needs the calibrated cost, which is M1. On 3.14.10 R1 has no
-  finding (it scales there) and R2 has 10, the singleton third.
+  reference-count contention found". R2: 15 findings, among them modern-di's `CacheItem`
+  with `its .cache (__main__.Service object)` under it, and the container bound to
+  `CONTAINER`. On my machine the cache entry came first and the container second in 6 runs of
+  6; on the 4-core CI runner the container came first. The Test first said "the first finding is the singleton": the
+  singleton and the cache entry that holds it are both hot, and DESIGN.md §4.3 lists the one
+  under the other; and 13 of the 15 findings sit at 24 ticks a drop, the counter's floor,
+  shared but not fought over. Ranking and thinning them needs the calibrated cost, so that
+  part of the Test moved to M1. On 3.14.10 R1 has no finding (it scales there) and R2 has 10,
+  the singleton third.
 
 - [ ] **M0.6 — `stinter try --immortal`, and the real fix.** The immortal experiment
   (DESIGN.md §6.5), then the per-thread fix applied to R1 and both curves published in
@@ -110,7 +112,9 @@ short for `uv run python -m stinter`.
 - [ ] **M1 — Contention, not sharing.** Calibration, 10 ms windows, the five thresholds set from
   the benchmark, the cost lower bound, the JSON report (`stinter.report/1`), drop counting.
   **Test:** zero findings on every control (R1 per-thread, the pure-computation loop, the
-  `ftscalingbench` benchmarks that scale to 8x or more, and a refusal on the GIL build).
+  `ftscalingbench` benchmarks that scale to 8x or more, and a refusal on the GIL build); on R2
+  the first finding is the singleton or the cache entry that holds it, on my machine and on
+  the CI runner, and the objects at the uncontended cost are no longer findings.
   **Number:** false findings on all controls (target 0) and overhead at 16 threads on R1 to R3
   (target under 5%).
 

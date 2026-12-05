@@ -105,8 +105,12 @@ def test_r2_names_the_singleton() -> None:
     assert "Service object" in result.stdout
     assert "r2_modern_di.py:" in result.stdout
     if sys.version_info >= (3, 15):
-        first = result.stdout.split("Finding 2 of ")[0]
-        assert "Also hot    its .cache (__main__.Service object): same lines" in first
+        # Which finding comes first is not pinned: the cache entry and the container
+        # cost about the same, and a 4-core machine orders them the other way round.
+        assert "Also hot    its .cache (__main__.Service object): same lines" in result.stdout
+        assert (
+            "  Held by     the global CONTAINER in r2_modern_di.py, set at line " in result.stdout
+        )
 
 
 def test_the_program_s_exit_status_and_arguments_pass_through() -> None:
