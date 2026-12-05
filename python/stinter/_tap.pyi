@@ -121,19 +121,21 @@ def immortalize(thing: object) -> None:
             left as it was.
     """
 
-def start(rate: int = 64, pin: bool = True) -> None:
+def start(rate: int = 64, pin: str = "harmless") -> None:
     """Start sampling calls to ``_Py_DecRefShared``, 1 in `rate`.
 
     Call it while the process has one thread. x86-64 only for now.
 
     Args:
         rate: Sample 1 call in this many, on average.
-        pin: Keep objects that are sampled often from several threads alive until
-            `take_pinned` hands them over.
+        pin: Which of the objects sampled often from several threads to keep alive
+            until `take_pinned` hands them over: ``"harmless"`` (only those a pin can't
+            change the behaviour of), ``"any"`` or ``"never"``.
 
     Raises:
         RuntimeError: The tap can't start; the message is the reason. Nothing in the
             process was changed.
+        ValueError: `pin` is some other word.
     """
 
 def stop() -> bool:

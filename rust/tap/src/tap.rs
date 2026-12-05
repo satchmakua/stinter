@@ -167,8 +167,22 @@ enum Stage {
 static STAGE: Mutex<Stage> = Mutex::new(Stage::Never);
 static TABLES: LazyLock<Mutex<Tables>> = LazyLock::new(Mutex::default);
 
-/// Whether the collector puts addresses on the hot list. Off with `--no-pin`.
+/// Whether the collector puts addresses on the hot list. Off with [`Pin::Never`].
 static PINNING: AtomicBool = AtomicBool::new(true);
+
+/// Which of the objects sampled often from several threads the tap keeps alive until
+/// [`take_pinned`] hands them over (DESIGN.md §4.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pin {
+    /// None. The tap takes no reference to anything.
+    Never,
+    /// Only objects a pin can't change the behaviour of: those with a flag set in
+    /// their shared count field, which therefore never reads zero.
+    Harmless,
+    /// All of them. An object with no flag set may then be read by the interpreter's
+    /// lock-free paths where it wasn't before, so the program can run differently.
+    Any,
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     // A panic elsewhere doesn't make the numbers wrong; keep serving them.
@@ -228,8 +242,8 @@ extern "C" fn in_forked_child() {
 /// Starts sampling calls to `_Py_DecRefShared`, 1 in `rate`.
 ///
 /// Must be called while the process has one thread, before the program starts its own.
-/// With `pin`, objects sampled often from several threads are kept alive until
-/// [`take_pinned`] hands them over (DESIGN.md §4.4).
+/// `pin` says which of the objects sampled often from several threads are kept alive
+/// until [`take_pinned`] hands them over (DESIGN.md §4.4).
 ///
 /// Once every check has passed and before the patch is written, the uncontended cost
 /// of a decrement is timed on `probe` (DESIGN.md §4.3); its count ends where it began.
@@ -244,7 +258,7 @@ extern "C" fn in_forked_child() {
 ///
 /// `probe` must be a live free-threaded Python object that the caller holds a
 /// reference to for the whole call and that no other thread can reach.
-pub unsafe fn start(rate: u32, pin: bool, probe: *mut u8) -> Result<(), String> {
+pub unsafe fn start(rate: u32, pin: Pin, probe: *mut u8) -> Result<(), String> {
     let mut stage = lock(&STAGE);
     if !matches!(*stage, Stage::Never) {
         return Err("the tap has already been started once in this process".into());
@@ -296,7 +310,8 @@ pub unsafe fn start(rate: u32, pin: bool, probe: *mut u8) -> Result<(), String> 
         pool,
         countdowns: hook::countdowns(rate),
     };
-    PINNING.store(pin, Ordering::Relaxed);
+    PINNING.store(pin != Pin::Never, Ordering::Relaxed);
+    hook::set_pin_any(pin == Pin::Any);
     hook::arm(state, prepared.original())
         .map_err(|_| String::from("the hook was already armed in this process"))?;
     let decrement =
@@ -478,7 +493,8 @@ mod tests {
         // and both come before the probe is touched.
         let mut probe = [0u64; 4];
         // SAFETY: the buffer is shaped like an object header and only this test sees it.
-        let reason = unsafe { start(DEFAULT_RATE, true, probe.as_mut_ptr().cast()) }.unwrap_err();
+        let reason =
+            unsafe { start(DEFAULT_RATE, Pin::Harmless, probe.as_mut_ptr().cast()) }.unwrap_err();
         assert_eq!(probe, [0; 4]);
         assert!(
             reason.contains("threads are already running") || reason.contains("doesn't export"),
@@ -496,7 +512,8 @@ mod tests {
         let mut probe = [0u64; 4];
         for rate in [0, MAX_RATE + 1] {
             // SAFETY: as in the test above; a refused rate never reaches the probe.
-            let reason = unsafe { start(rate, true, probe.as_mut_ptr().cast()) }.unwrap_err();
+            let reason =
+                unsafe { start(rate, Pin::Harmless, probe.as_mut_ptr().cast()) }.unwrap_err();
             assert!(reason.contains("sampling rate must be between"), "{reason}");
         }
     }

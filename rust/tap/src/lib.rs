@@ -131,17 +131,28 @@ mod tap_module {
 
     /// Starts sampling calls to `_Py_DecRefShared`, 1 in `rate`.
     ///
-    /// With `pin`, objects sampled often from several threads are kept alive until
-    /// `take_pinned` hands them over. Raises `RuntimeError` with the reason when the
-    /// tap can't start; nothing in the process is changed then. See
-    /// [`crate::tap::start`].
+    /// `pin` says which of the objects sampled often from several threads are kept
+    /// alive until `take_pinned` hands them over: `"harmless"` (only those a pin can't
+    /// change the behaviour of), `"any"` or `"never"`; see [`crate::tap::Pin`]. Raises
+    /// `ValueError` for any other word, and `RuntimeError` with the reason when the tap
+    /// can't start; nothing in the process is changed then. See [`crate::tap::start`].
     ///
     /// The tap times its uncontended decrements on a fresh list made here, which only
     /// this thread ever sees (DESIGN.md §4.3).
     #[cfg(target_arch = "x86_64")]
     #[pyfunction]
-    #[pyo3(signature = (rate = crate::tap::DEFAULT_RATE, pin = true))]
-    fn start(py: Python<'_>, rate: u32, pin: bool) -> PyResult<()> {
+    #[pyo3(signature = (rate = crate::tap::DEFAULT_RATE, pin = "harmless"))]
+    fn start(py: Python<'_>, rate: u32, pin: &str) -> PyResult<()> {
+        let pin = match pin {
+            "harmless" => crate::tap::Pin::Harmless,
+            "any" => crate::tap::Pin::Any,
+            "never" => crate::tap::Pin::Never,
+            other => {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "pin must be \"harmless\", \"any\" or \"never\", not {other:?}"
+                )));
+            }
+        };
         if !shared_count_is_where_expected(py) {
             return Err(pyo3::exceptions::PyRuntimeError::new_err(
                 "an object's shared reference count isn't where this interpreter's \

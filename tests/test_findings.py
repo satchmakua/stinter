@@ -92,7 +92,9 @@ def test_the_baseline_comes_from_the_taps_snapshot() -> None:
 def test_judge_orders_findings_by_time_not_by_count() -> None:
     often_but_cheap = replace(SHARED, address=1, samples=90_000, cycles=9_000_000)
     rare_but_costly = replace(SHARED, address=2, samples=300, cycles=9_000_000)
-    alone = replace(SHARED, address=3, threads=1)
+    # Shared, but the threads were never on it in the same window.
+    calm = replace(SHARED, address=3, overlap_windows=0)
+    alone = replace(SHARED, address=4, threads=1)
     brief = Unnamed(
         type_name="dict",
         lines=(),
@@ -124,12 +126,17 @@ def test_judge_orders_findings_by_time_not_by_count() -> None:
         median_cycles=400,
     )
 
+    # Named because they were alive at the end, but one thread's alone, or sampled a
+    # handful of times: neither was shared in any sense worth counting.
+    passing = replace(SHARED, address=9, samples=3)
     verdict = findings.judge(
-        [often_but_cheap, alone, rare_but_costly], [noise, brief, lonely], BASELINE
+        [often_but_cheap, calm, alone, rare_but_costly, passing],
+        [noise, brief, lonely],
+        BASELINE,
     )
     # The same sampled ticks, but 90,000 samples' worth of them were the timer's.
     assert verdict.findings == (rare_but_costly, often_but_cheap)
-    assert verdict.uncontended == (alone,)
+    assert verdict.uncontended == (calm,)
     assert verdict.short_lived == (brief,)
     assert (verdict.thresholds, verdict.baseline) == (findings.DEFAULT, BASELINE)
 

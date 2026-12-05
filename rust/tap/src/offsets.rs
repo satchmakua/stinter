@@ -32,6 +32,18 @@ pub const OB_REF_SHARED: usize = 16;
 /// [refcount.h](https://github.com/python/cpython/blob/3.15/Include/refcount.h)).
 pub const ONE_SHARED_REFERENCE: isize = 1 << 2;
 
+/// The two flag bits below the count in `ob_ref_shared` (`_Py_REF_SHARED_FLAG_MASK` in
+/// [refcount.h](https://github.com/python/cpython/blob/3.15/Include/refcount.h)).
+///
+/// They start at zero and only move forward (maybe weakly referenced, queued, merged)
+/// while the object is alive, so a field with a flag set never reads zero again. That
+/// matters because the interpreter's lock-free read gives up on a field that is exactly
+/// zero (`_Py_TryIncRefShared` in
+/// [pycore_object.h](https://github.com/python/cpython/blob/3.15/Include/internal/pycore_object.h)):
+/// one more reference in a field with no flag set changes what that read does, and one
+/// more in a field with a flag set changes nothing (DESIGN.md §4.4).
+pub const SHARED_FLAGS: isize = ONE_SHARED_REFERENCE - 1;
+
 /// Where the fields this module needs sit inside the table, for one minor version.
 struct Positions {
     current_frame: usize,

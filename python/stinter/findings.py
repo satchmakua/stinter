@@ -10,15 +10,15 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
-from stinter.resolve import Resolved, Unnamed
+from stinter.resolve import HOT_SAMPLES, HOT_THREADS, Resolved, Unnamed
 
 if TYPE_CHECKING:
     from stinter._tap import Snapshot
 
-MIN_SAMPLES = 200
+MIN_SAMPLES = HOT_SAMPLES
 """Sampled calls an object needs: enough to trust its numbers."""
 
-MIN_THREADS = 2
+MIN_THREADS = HOT_THREADS
 """Distinct threads that must have been sampled on it."""
 
 MIN_OVERLAP = 0.20
@@ -107,8 +107,8 @@ class Verdict:
     Attributes:
         findings: The objects whose counters are fought over, costliest first.
         uncontended: Named objects that were shared but stayed under the thresholds.
-        short_lived: Addresses that passed the same thresholds but were never pinned,
-            so they have a type at most and no name.
+        short_lived: Addresses that passed the same thresholds but have no object to
+            speak for them, so they have a type at most and no name.
         thresholds: The thresholds that were applied.
         baseline: What the costs were measured against.
     """
@@ -195,6 +195,20 @@ def share(found: Sampled, baseline: Baseline) -> float:
     return estimated_ticks(found, baseline) / baseline.cpu_ticks if baseline.cpu_ticks > 0 else 0.0
 
 
+def is_shared(found: Sampled, thresholds: Thresholds = DEFAULT) -> bool:
+    """Say whether an object was sampled often enough, from enough threads, to count.
+
+    Args:
+        found: The object.
+        thresholds: What it has to pass.
+
+    Returns:
+        True when it passes the sample and thread thresholds. Whether the threads
+        fought over it is `is_finding`'s to say.
+    """
+    return found.samples >= thresholds.min_samples and found.threads >= thresholds.min_threads
+
+
 def is_finding(found: Sampled, baseline: Baseline, thresholds: Thresholds = DEFAULT) -> bool:
     """Say whether an object's counter is fought over, not merely shared.
 
@@ -209,8 +223,7 @@ def is_finding(found: Sampled, baseline: Baseline, thresholds: Thresholds = DEFA
         uncontended cost, and the drops took enough of the threads' CPU time.
     """
     return (
-        found.samples >= thresholds.min_samples
-        and found.threads >= thresholds.min_threads
+        is_shared(found, thresholds)
         and overlap(found) >= thresholds.min_overlap
         and cost_ratio(found, baseline) >= thresholds.min_cost_ratio
         and share(found, baseline) >= thresholds.min_share
@@ -230,13 +243,13 @@ def judge(
 
     Args:
         objects: The named objects.
-        unnamed: The addresses that were never pinned.
+        unnamed: The addresses with no object to name.
         baseline: What the costs are measured against.
         thresholds: What an object has to pass.
 
     Returns:
-        The findings, costliest first; the named objects that didn't pass; and the
-        unnamed addresses that passed the same thresholds, costliest first.
+        The findings, costliest first; the named objects that were shared but didn't
+        pass; and the unnamed addresses that passed the same thresholds, costliest first.
     """
     objects = list(objects)
     findings = [found for found in objects if is_finding(found, baseline, thresholds)]
@@ -246,7 +259,9 @@ def judge(
     return Verdict(
         findings=tuple(findings),
         uncontended=tuple(
-            found for found in objects if not is_finding(found, baseline, thresholds)
+            found
+            for found in objects
+            if is_shared(found, thresholds) and not is_finding(found, baseline, thresholds)
         ),
         short_lived=tuple(
             sorted(

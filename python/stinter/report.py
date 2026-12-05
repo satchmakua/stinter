@@ -50,6 +50,8 @@ class RunFacts:
         seconds: How long the program ran.
         rate: The sampling rate: 1 call in this many.
         dropped: Samples that were lost.
+        pinned_any: Whether every hot object was pinned (``--pin``), not only those a
+            pin can't change the behaviour of.
         command: The program's command line, as it was given. Empty when unknown; the
             findings then have no Test line.
         interpreter: The word that starts this interpreter, for the Test line.
@@ -61,6 +63,7 @@ class RunFacts:
     seconds: float
     rate: int
     dropped: int
+    pinned_any: bool = False
     command: tuple[str, ...] = ()
     interpreter: str = "python"
 
@@ -319,12 +322,17 @@ def thresholds_text(thresholds: Thresholds) -> str:
     )
 
 
-def closing(verdict: Verdict, dropped: int) -> str:
+PINNED_ANY = "Hot objects were pinned (--pin), which can change how the program runs."
+"""What the closing says when every hot object was pinned."""
+
+
+def closing(verdict: Verdict, dropped: int, *, pinned_any: bool = False) -> str:
     """Write the paragraph the report ends with.
 
     Args:
         verdict: The run's findings and the rest.
         dropped: Samples that were lost.
+        pinned_any: Whether every hot object was pinned (``--pin``).
 
     Returns:
         What else was seen, the samples dropped, and the thresholds, as one paragraph.
@@ -339,12 +347,20 @@ def closing(verdict: Verdict, dropped: int) -> str:
         if busiest.lines:
             first = busiest.lines[0]
             where = f", touched at {PurePath(first.file).name}:{first.line}"
+        fate = (
+            "died too soon to be pinned"
+            if pinned_any
+            else "didn't outlive the run, so nothing was left to name"
+        )
         sentences.append(
             "No finding has a name: "
             f"{plural(len(verdict.short_lived), 'object')} passed the thresholds but "
-            "couldn't be kept alive to be named. The busiest is a "
-            f"{kind}{where}."
+            f"{fate}. The busiest is a {kind}{where}."
         )
+        if not pinned_any:
+            sentences.append(
+                "--pin keeps such objects alive to be named, and can change how the program runs."
+            )
     else:
         sentences.append(NOTHING_FOUND)
     if verdict.findings and (verdict.uncontended or verdict.short_lived):
@@ -352,6 +368,8 @@ def closing(verdict: Verdict, dropped: int) -> str:
             f"{plural(len(verdict.uncontended), 'shared but uncontended object')} and "
             f"{plural(len(verdict.short_lived), 'short-lived object')} are not shown."
         )
+    if pinned_any:
+        sentences.append(PINNED_ANY)
     sentences.append(f"Samples dropped: {dropped:,}.")
     sentences.append(thresholds_text(verdict.thresholds))
     return textwrap.fill(
@@ -374,5 +392,5 @@ def render(facts: RunFacts, verdict: Verdict) -> str:
         test = try_command(found, facts.command, facts.interpreter)
         lines.extend(finding(found, number, len(verdict.findings), verdict.baseline, test))
         lines.append("")
-    lines.append(closing(verdict, facts.dropped))
+    lines.append(closing(verdict, facts.dropped, pinned_any=facts.pinned_any))
     return "\n".join(lines)

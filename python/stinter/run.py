@@ -1,8 +1,8 @@
 """``stinter run``: run a program under the sampler and report what it found.
 
 The program runs inside this interpreter, as its ``__main__``, with the tap started
-before any of its code. When it ends, sampling stops, the pinned objects are named, and
-the report is printed (DESIGN.md §6.1, §6.2). If the tap can't start, the reason is
+before any of its code. When it ends, sampling stops, the sampled objects that are still
+alive are named, and the report is printed (DESIGN.md §6.1, §6.2). If the tap can't start, the reason is
 printed and the program runs unprofiled (DESIGN.md §6.7).
 """
 
@@ -35,10 +35,23 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="report an object only when dropping references to it took at least this "
         "share of the threads' CPU time (default: %(default)s)",
     )
-    parser.add_argument(
+    pinning = parser.add_mutually_exclusive_group()
+    pinning.add_argument(
+        "--pin",
+        action="store_const",
+        dest="pin",
+        const=_boot.PIN_ANY,
+        default=_boot.PIN_HARMLESS,
+        help="keep every hot object alive so that one the program drops before it ends "
+        "can still be named; this can change how the program runs",
+    )
+    pinning.add_argument(
         "--no-pin",
-        action="store_true",
-        help="don't keep sampled objects alive; they are then reported by type only",
+        action="store_const",
+        dest="pin",
+        const=_boot.PIN_NEVER,
+        help="take no reference to any object, not even where it is harmless; objects "
+        "still alive when the program ends are named all the same",
     )
     parser.add_argument(
         "--no-repr",
@@ -57,7 +70,7 @@ def run(arguments: argparse.Namespace) -> int:
     """Run a program under the sampler and print the report.
 
     Args:
-        arguments: The parsed command line: `rate`, `min_share`, `no_pin`, `no_repr`,
+        arguments: The parsed command line: `rate`, `min_share`, `pin`, `no_repr`,
             `program`.
 
     Returns:
@@ -81,7 +94,7 @@ def run(arguments: argparse.Namespace) -> int:
     profiling = False
     if reason is None:
         try:
-            _boot.start(arguments.rate, pin=not arguments.no_pin)
+            _boot.start(arguments.rate, pin=arguments.pin)
             profiling = True
         except _boot.TapRefused as refused:
             reason = str(refused)
@@ -98,10 +111,7 @@ def run(arguments: argparse.Namespace) -> int:
         return status
 
     _boot.stop()
-    pinned = _boot.take_pinned()
-    snapshot = _boot.snapshot()
-    modules = {**sys.modules, "__main__": main}
-    resolution = resolve.resolve(snapshot, pinned, looks=not arguments.no_repr, modules=modules)
+    snapshot, resolution = resolve.finish(main, looks=not arguments.no_repr)
     verdict = findings.judge(
         resolution.objects,
         resolution.unnamed,
@@ -115,6 +125,7 @@ def run(arguments: argparse.Namespace) -> int:
         seconds=seconds,
         rate=snapshot["rate"],
         dropped=snapshot["dropped"],
+        pinned_any=arguments.pin == _boot.PIN_ANY,
         command=tuple(command),
         interpreter=(
             command[0]

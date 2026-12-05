@@ -97,7 +97,17 @@ def probe(name: str) -> Symbol:
     )
 
 
-def start(rate: int = DEFAULT_RATE, *, pin: bool = True) -> None:
+PIN_HARMLESS = "harmless"
+"""Pin only the objects a pin can't change the behaviour of. The default."""
+
+PIN_ANY = "any"
+"""Pin every object sampled often enough, which can change how the program runs."""
+
+PIN_NEVER = "never"
+"""Take no reference to any object."""
+
+
+def start(rate: int = DEFAULT_RATE, *, pin: str = PIN_HARMLESS) -> None:
     """Start sampling the interpreter's shared reference-count decrements.
 
     Call it before the program starts any thread: the tap patches the interpreter only
@@ -105,8 +115,8 @@ def start(rate: int = DEFAULT_RATE, *, pin: bool = True) -> None:
 
     Args:
         rate: Sample 1 call in this many, on average.
-        pin: Keep the objects sampled most alive until `take_pinned`, so they can be
-            named (DESIGN.md §4.4).
+        pin: Which of the objects sampled most to keep alive until `take_pinned`:
+            `PIN_HARMLESS`, `PIN_ANY` or `PIN_NEVER` (DESIGN.md §4.4).
 
     Raises:
         TapRefused: The tap can't start here. Nothing in the process was changed
@@ -136,9 +146,9 @@ def take_pinned() -> dict[int, object]:
     """Return the objects the sampler pinned since the last call, keyed by address.
 
     Returns:
-        The pinned objects. These are the only addresses in a snapshot that may be
-        treated as objects: the sampler has held a reference to each since it was
-        sampled (DESIGN.md §4.4).
+        The pinned objects. The sampler has held a reference to each since it was
+        sampled, so each is the object its address stood for from then on
+        (DESIGN.md §4.4).
     """
     take = getattr(_tap, "take_pinned", None)
     return take() if take is not None else {}

@@ -299,13 +299,11 @@ def profile(program: _boot.Program, target: Target) -> Hot:
     with contextlib.redirect_stdout(io.StringIO()):
         status, main = _boot.execute(program)
     _boot.stop()
-    pinned = _boot.take_pinned()
-    snapshot = _boot.snapshot()
+    snapshot, resolution = resolve.finish(main, looks=False)
     if status != 0:
         raise TryError(f"The program exited with status {status} when profiled.")
     modules = {**sys.modules, "__main__": main}
     thing = choose(target, (), modules)[0][1]
-    resolution = resolve.resolve(snapshot, pinned, looks=False, modules=modules)
     verdict = findings.judge(resolution.objects, resolution.unnamed, findings.baseline(snapshot))
     found = next((each for each in verdict.findings if each.address == id(thing)), None)
     if found is None:

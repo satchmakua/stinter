@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 
 use crate::hot::HotList;
-use crate::offsets::{Layout, OB_REF_SHARED, OB_TYPE, ONE_SHARED_REFERENCE};
+use crate::offsets::{Layout, OB_REF_SHARED, OB_TYPE, ONE_SHARED_REFERENCE, SHARED_FLAGS};
 use crate::ring::{Pool, Ring, Sample};
 
 /// How many countdown values [`State::countdowns`] holds. A power of two.
@@ -93,6 +93,11 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Sampled calls not recorded because every ring was already taken by another thread.
 static WITHOUT_RING: AtomicU64 = AtomicU64::new(0);
+
+/// Whether a listed object is pinned whatever its shared count field holds. Off, only
+/// an object with a flag set there is pinned, which can't change how the interpreter
+/// reads it (DESIGN.md §4.4).
+static PIN_ANY: AtomicBool = AtomicBool::new(false);
 
 global_asm!(
     r#"
@@ -339,17 +344,22 @@ extern "C" fn sample(object: *mut u8, caller: usize) -> u64 {
     // the header. The value is recorded as a number and never followed.
     let ty = unsafe { object.add(OB_TYPE as usize).cast::<u64>().read() };
     let (code, instr) = current_frame(state);
-    if state.hot.claim(object as usize) {
-        // The collector asked for this object to be kept alive, and this thread won
-        // the right to do it. Take one reference, the way `Py_INCREF` does for a thread
-        // that doesn't own the object: one atomic add to the shared count.
-        //
+    if !state.hot.is_empty() {
         // SAFETY: the caller still holds the reference it is about to drop, so the
         // object is alive, and `ob_ref_shared` is an atomic word at a fixed offset in
-        // its header that any thread may add to.
-        unsafe {
-            (*object.add(OB_REF_SHARED).cast::<AtomicIsize>())
-                .fetch_add(ONE_SHARED_REFERENCE, Ordering::SeqCst);
+        // its header that any thread may read and add to.
+        let shared = unsafe { &*object.add(OB_REF_SHARED).cast::<AtomicIsize>() };
+        // A reference in a field with no flag set would keep it off zero, and the
+        // interpreter reads such an object differently (see `SHARED_FLAGS`). So unless
+        // told to pin whatever it finds, the tap pins only where a flag is set: flags
+        // never clear, so the check can't go stale before the add.
+        let harmless =
+            PIN_ANY.load(Ordering::Relaxed) || shared.load(Ordering::Relaxed) & SHARED_FLAGS != 0;
+        if harmless && state.hot.claim(object as usize) {
+            // The collector asked for this object to be kept alive, and this thread
+            // won the right to do it. Take one reference, the way `Py_INCREF` does for
+            // a thread that doesn't own the object: one atomic add to the shared count.
+            shared.fetch_add(ONE_SHARED_REFERENCE, Ordering::SeqCst);
         }
     }
 
@@ -447,6 +457,13 @@ pub fn address() -> usize {
 /// more sampled-path visit and then only the fast path.
 pub fn set_active(active: bool) {
     ACTIVE.store(active, Ordering::SeqCst);
+}
+
+/// Chooses which listed objects the sampled path pins: any of them, or only those a
+/// pin can't change the behaviour of (an object with a flag set in its shared count
+/// field; see [`SHARED_FLAGS`]).
+pub fn set_pin_any(any: bool) {
+    PIN_ANY.store(any, Ordering::SeqCst);
 }
 
 /// Whether sampled calls are being recorded.
@@ -579,24 +596,45 @@ mod tests {
         set_active(false);
 
         // An address on the hot list is pinned by the next sampled call on it: one
-        // reference added to the word at offset 16, once.
-        let listed: [AtomicU64; 4] = [0xaaaa, 0xbbbb, 40, 0x7e57].map(AtomicU64::new);
-        let listed_address = listed.as_ptr() as usize;
-        assert!(state.hot.insert(listed_address));
-        set_active(true);
-        // A new thread: this one was told to stop counting while the hook was off.
-        thread::scope(|scope| {
-            scope.spawn(|| {
-                for _ in 0..100_000 {
-                    // The pin lands before the function runs, so the function sees it.
-                    let result = call(listed.as_ptr().cast());
-                    assert_eq!(result, expected(listed[2].load(Ordering::Relaxed)));
-                }
+        // reference added to the word at offset 16, once. That holds for an object
+        // with a flag set in that word (41 is ten references and one flag). An object
+        // with none (40) is left alone, because a reference there would change how
+        // the interpreter reads it.
+        let flagged: [AtomicU64; 4] = [0xaaaa, 0xbbbb, 41, 0x7e57].map(AtomicU64::new);
+        let plain: [AtomicU64; 4] = [0xaaaa, 0xbbbb, 40, 0x7e57].map(AtomicU64::new);
+        let flagged_address = flagged.as_ptr() as usize;
+        let plain_address = plain.as_ptr() as usize;
+        assert!(state.hot.insert(flagged_address));
+        assert!(state.hot.insert(plain_address));
+        let hammer = || {
+            set_active(true);
+            // A new thread each time: the last was told to stop counting when the hook
+            // went off.
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    for _ in 0..25_000 {
+                        // A pin lands before the function runs, so the function sees it.
+                        for object in [&flagged, &plain] {
+                            let result = call(object.as_ptr().cast());
+                            assert_eq!(result, expected(object[2].load(Ordering::Relaxed)));
+                        }
+                    }
+                });
             });
-        });
-        set_active(false);
-        assert_eq!(listed[2].load(Ordering::Relaxed), 44);
-        assert_eq!(state.hot.take_pinned(), [listed_address]);
+            set_active(false);
+        };
+        hammer();
+        assert_eq!(flagged[2].load(Ordering::Relaxed), 45);
+        assert_eq!(plain[2].load(Ordering::Relaxed), 40);
+        assert_eq!(state.hot.take_pinned(), [flagged_address]);
+
+        // Told to pin whatever it finds, it pins the plain one too.
+        set_pin_any(true);
+        hammer();
+        set_pin_any(false);
+        assert_eq!(flagged[2].load(Ordering::Relaxed), 45);
+        assert_eq!(plain[2].load(Ordering::Relaxed), 44);
+        assert_eq!(state.hot.take_pinned(), [plain_address]);
 
         let mut tables = Tables::default();
         tables.begin_window();
@@ -633,13 +671,16 @@ mod tests {
                 .keys()
                 .all(|site| site.code == 0 && site.caller != 0)
         );
-        // Each thread's own object was seen by that thread alone, and so was the
-        // listed one.
+        // Each thread's own object was seen by that thread alone. The two listed ones
+        // were each seen by the two threads that hammered them.
         let alone = tables
             .ranked()
             .iter()
             .filter(|(_, stats)| stats.threads.len() == 1)
             .count();
-        assert_eq!(alone, THREADS as usize + 1);
+        assert_eq!(alone, THREADS as usize);
+        for listed in [flagged_address, plain_address] {
+            assert!(tables.object(listed as u64).unwrap().threads.len() <= 2);
+        }
     }
 }

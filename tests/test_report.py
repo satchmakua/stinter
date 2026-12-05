@@ -85,7 +85,8 @@ def test_nothing_found_says_so_plainly() -> None:
 
 
 def test_the_closing_counts_what_is_not_shown() -> None:
-    alone = replace(PARTIAL, address=2, threads=1)
+    calm = replace(PARTIAL, address=2, overlap_windows=0)
+    alone = replace(PARTIAL, address=3, threads=1)
     brief = Unnamed(
         type_name="dict",
         lines=(),
@@ -96,7 +97,8 @@ def test_the_closing_counts_what_is_not_shown() -> None:
         cycles=160_000,
         median_cycles=400,
     )
-    verdict = findings.judge([PARTIAL, alone], [brief], BASELINE)
+    # One thread's own object is named when it outlives the run, and is not counted.
+    verdict = findings.judge([PARTIAL, calm, alone], [brief], BASELINE)
     assert report.closing(verdict, dropped=1234) == (
         "Nothing else passed the thresholds. 1 shared but uncontended object and 1 short-lived\n"
         "object are not shown. Samples dropped: 1,234. Thresholds: 200 samples, 2 threads, 20%\n"
@@ -126,16 +128,38 @@ def test_objects_that_were_never_pinned_are_not_called_nothing() -> None:
         cycles=160_000,
         median_cycles=400,
     )
-    text = report.closing(findings.judge([], [brief, gone], BASELINE), dropped=0)
+    text = " ".join(report.closing(findings.judge([], [brief, gone], BASELINE), dropped=0).split())
     assert text.startswith(
-        "No finding has a name: 2 objects passed the thresholds but couldn't be kept alive to"
+        "No finding has a name: 2 objects passed the thresholds but didn't outlive the run, "
+        "so nothing was left to name. The busiest is a dict, touched at server.py:41. "
+        "--pin keeps such objects alive to be named, and can change how the program runs. "
+        "Samples dropped: 0."
     )
-    assert "The busiest is a dict, touched at server.py:41." in text
     assert "No reference-count contention found" not in text
 
     text = report.closing(findings.judge([], [gone], BASELINE), dropped=0)
     assert "1 object passed" in text
     assert "The busiest is a object of a type that is gone too." in text
+
+    # With every hot object pinned, what is still nameless died before its pin.
+    verdict = findings.judge([], [brief], BASELINE)
+    text = " ".join(report.closing(verdict, dropped=0, pinned_any=True).split())
+    assert text.startswith(
+        "No finding has a name: 1 object passed the thresholds but died too soon to be "
+        "pinned. The busiest is a dict, touched at server.py:41. " + report.PINNED_ANY
+    )
+    assert "--pin keeps" not in text
+
+
+def test_a_report_made_with_every_hot_object_pinned_says_so() -> None:
+    verdict = findings.judge([PARTIAL], [], BASELINE)
+    plain = report.render(FACTS, verdict)
+    pinned = report.render(replace(FACTS, pinned_any=True), verdict)
+    assert report.PINNED_ANY not in " ".join(plain.split())
+    assert (
+        "Nothing else passed the thresholds. Hot objects were pinned (--pin), which can "
+        "change how the program runs. Samples dropped: 0."
+    ) in " ".join(pinned.split())
 
 
 def test_two_findings_are_numbered_and_separated() -> None:

@@ -1,9 +1,10 @@
 """Turn the addresses the tap sampled into things a person recognises (DESIGN.md §4.4).
 
-The tap reports addresses. An address becomes an object only if the tap pinned it: took
-a reference to it while it was certainly alive. Everything here starts from those pinned
-objects. Any other address stays a number, compared against the ``id()`` of objects
-found alive some other way (code objects, types) and never followed.
+The tap reports addresses. An address is never followed. It becomes an object in one of
+two ways: the tap pinned it (took a reference to it while it was certainly alive), or,
+when the program has ended, `live` finds an object still alive whose ``id()`` is that
+address and whose type is the one every sample saw there. Any other address stays a
+number.
 
 The pure parts (grouping, scanning bytecode for the line that binds a name, turning call
 sites into lines) take plain values and are table-tested. `resolve` gathers the facts
@@ -40,6 +41,13 @@ LOOK_LIMIT = 60
 TEXT_LIMIT = 40
 """The most characters of a source expression that are shown."""
 
+HOT_SAMPLES = 200
+"""Sampled calls an address needs before it is worth naming: the bar the tap's hot list
+uses, and the report's sample threshold."""
+
+HOT_THREADS = 2
+"""Distinct threads an address needs before it is worth naming."""
+
 MIN_GROUP = 2
 """How many sampled objects an unsampled object must refer to before it is named as the
 object the samples are about."""
@@ -53,6 +61,15 @@ _ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
 # Containers, frames and namespaces refer to nearly everything; they are never named as
 # the object a group of samples is about. Holders reached through them come with M2.
 _NOT_PARENTS = (dict, list, tuple, set, frozenset, FrameType, ModuleType, CellType, type)
+
+# Types whose objects refer to nothing, so `live` doesn't walk into them.
+_LEAVES = frozenset({str, bytes, int, float, complex, bool, type(None)})
+
+# `Py_TPFLAGS_HAVE_GC`: the type's objects take part in garbage collection.
+_HAVE_GC = 1 << 14
+
+# Collected types whose objects the collector may still leave untracked.
+_SOMETIMES_UNTRACKED = (tuple, frozenset, dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,7 +167,7 @@ class Resolved:
 
 @dataclass(frozen=True, slots=True)
 class Unnamed:
-    """An address that was sampled but never pinned, so it has no name.
+    """An address that was sampled but has no object to speak for it, so it has no name.
 
     Attributes:
         type_name: The type its samples saw, or None when that type is gone too or the
@@ -180,7 +197,7 @@ class Resolution:
 
     Attributes:
         objects: The named objects, most sampled first.
-        unnamed: The addresses that were never pinned, most sampled first.
+        unnamed: The addresses with no object to name, most sampled first.
     """
 
     objects: tuple[Resolved, ...]
@@ -523,6 +540,80 @@ def live_types() -> dict[int, type]:
     return found
 
 
+def census() -> list[object]:
+    """List every object the garbage collector tracks, right now.
+
+    Take it as soon as the program has ended, before anything else is built: an object
+    made afterwards can land on the address of one that died, and `live` would then
+    take it for the object that was sampled there.
+
+    Returns:
+        The tracked objects. The list holds a reference to each.
+    """
+    return gc.get_objects()
+
+
+def live(
+    rows: Iterable[ObjectRow],
+    alive: Sequence[object],
+    modules: Mapping[str, ModuleType] | None = None,
+) -> dict[int, object]:
+    """Find the sampled objects that are still alive, without following an address.
+
+    Every object in `alive` is compared by ``id()`` with the sampled addresses. What the
+    garbage collector doesn't track (strings, numbers, tuples of them) is reached from
+    what refers to it; that walk visits the whole heap, so it is made only when an
+    address is still unmatched whose type the collector may leave untracked. A match
+    counts only when the object's type is the one every sample saw at that address.
+
+    The object found is the one that was living at the address when the program ended.
+    If an earlier object of the same type lived there and died during the run, its
+    samples are counted with this one's: only a pin rules that out (DESIGN.md §4.4).
+
+    Args:
+        rows: The snapshot's objects.
+        alive: The objects alive when the program ended: `census`.
+        modules: Modules whose namespaces are searched too, for the program's own
+            ``__main__``, which is no longer in ``sys.modules``.
+
+    Returns:
+        The objects found, by address.
+    """
+    wanted = {row["address"]: row["type"] for row in rows if not row["reused"]}
+    found: dict[int, object] = {}
+    if not wanted:
+        return found
+
+    def take(thing: object) -> bool:
+        address = id(thing)
+        if wanted.get(address) != id(type(thing)) or address in found or thing is alive:
+            return False
+        found[address] = thing
+        return True
+
+    for thing in alive:
+        take(thing)
+    kinds = live_types()
+    if not any(
+        kind is not None
+        and (not kind.__flags__ & _HAVE_GC or issubclass(kind, _SOMETIMES_UNTRACKED))
+        for kind in (kinds.get(wanted[address]) for address in wanted.keys() - found.keys())
+    ):
+        return found
+    waiting: list[object] = [vars(module) for module in (modules or {}).values()]
+    waiting.extend(alive)
+    # Untracked containers (a tuple of numbers, a tuple of those) are walked too, once
+    # each; they can't form a cycle, or the collector would be tracking them.
+    walked: set[int] = set()
+    while waiting and len(found) < len(wanted):
+        for child in gc.get_referents(waiting.pop()):
+            take(child)
+            if type(child) not in _LEAVES and not gc.is_tracked(child) and id(child) not in walked:
+                walked.add(id(child))
+                waiting.append(child)
+    return found
+
+
 def _line_keys(found: Iterable[Line]) -> frozenset[tuple[str, int]]:
     """The (file, line) pairs of some lines.
 
@@ -537,7 +628,7 @@ def _line_keys(found: Iterable[Line]) -> frozenset[tuple[str, int]]:
 
 def resolve(
     snapshot: Snapshot,
-    pinned: Mapping[int, object],
+    named: Mapping[int, object],
     *,
     looks: bool = True,
     name_function: Callable[[int], str | None] = _boot.function_at,
@@ -545,12 +636,13 @@ def resolve(
 ) -> Resolution:
     """Name what a snapshot's addresses were.
 
-    Call it with sampling stopped. Only the objects in `pinned` are ever treated as
+    Call it with sampling stopped. Only the objects in `named` are ever treated as
     objects; every other address in the snapshot stays a number.
 
     Args:
         snapshot: What the tap saw.
-        pinned: The objects the tap pinned, by address: `_boot.take_pinned`.
+        named: The objects that stand for their addresses: the ones the tap pinned
+            (`_boot.take_pinned`) and the ones found alive at the end (`live`).
         looks: Whether to include a short ``repr`` of each object.
         name_function: Names the C function a return address is in.
         modules: The modules to search for holders; ``sys.modules`` when None.
@@ -564,9 +656,9 @@ def resolve(
     rows: dict[int, ObjectRow] = {}
     unnamed = []
     for row in snapshot["objects"]:
-        thing = pinned.get(row["address"])
-        # A pinned object whose address also stood for something else earlier in the
-        # run can't answer for all of the address's samples.
+        thing = named.get(row["address"])
+        # An object whose address also stood for something else earlier in the run
+        # can't answer for all of the address's samples.
         if thing is not None and not row["reused"] and id(type(thing)) == row["type"]:
             rows[row["address"]] = row
             continue
@@ -585,10 +677,10 @@ def resolve(
         )
 
     lines = {address: touched(row["sites"], codes, name_function) for address, row in rows.items()}
-    owners: dict[int, object] = {address: pinned[address] for address in rows}
+    owners: dict[int, object] = {address: named[address] for address in rows}
     referrers: dict[int, list[int]] = {}
     for address in rows:
-        found = parents(pinned[address])
+        found = parents(named[address])
         referrers[address] = [id(owner) for owner in found]
         owners.update((id(owner), owner) for owner in found)
     groups = group(referrers, {address: _line_keys(found) for address, found in lines.items()})
@@ -617,9 +709,9 @@ def resolve(
                     sorted(
                         (
                             Field(
-                                attribute=attribute_of(thing, pinned[child]),
-                                type_name=type_name(type(pinned[child])),
-                                look=describe(pinned[child]),
+                                attribute=attribute_of(thing, named[child]),
+                                type_name=type_name(type(named[child])),
+                                look=describe(named[child]),
                                 samples=rows[child]["samples"],
                             )
                             for child in children
@@ -641,3 +733,35 @@ def resolve(
     objects.sort(key=lambda entry: (-entry.samples, entry.address))
     unnamed.sort(key=lambda entry: -entry.samples)
     return Resolution(objects=tuple(objects), unnamed=tuple(unnamed))
+
+
+def finish(main: ModuleType | None = None, *, looks: bool = True) -> tuple[Snapshot, Resolution]:
+    """Name what the tap saw, once the program has ended and the tap has stopped.
+
+    The order matters: the census of live objects comes first, before the pinned
+    objects and the snapshot are built (see `census`). Only addresses sampled often
+    enough, from enough threads, are matched to live objects: the ones a report could
+    show.
+
+    Args:
+        main: The program's own ``__main__`` module, when it ran inside this
+            interpreter; it is searched like the modules in ``sys.modules``.
+        looks: Whether to include a short ``repr`` of each object.
+
+    Returns:
+        The tap's snapshot, and what its addresses turned out to be.
+    """
+    alive = census()
+    pinned = _boot.take_pinned()
+    snapshot = _boot.snapshot()
+    modules = dict(sys.modules)
+    if main is not None:
+        modules["__main__"] = main
+    hot = (
+        row
+        for row in snapshot["objects"]
+        if row["samples"] >= HOT_SAMPLES and row["threads"] >= HOT_THREADS
+    )
+    named = {**live(hot, alive, modules), **pinned}
+    del alive
+    return snapshot, resolve(snapshot, named, looks=looks, modules=modules)

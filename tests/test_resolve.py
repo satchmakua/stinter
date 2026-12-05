@@ -2,6 +2,7 @@
 
 import dis
 import functools
+import gc
 import json
 import platform
 import subprocess
@@ -232,8 +233,8 @@ def test_live_code_and_types_find_what_is_alive() -> None:
     assert types[id(Slotted)] is Slotted
 
 
-def test_resolve_treats_only_pinned_addresses_as_objects() -> None:
-    # A snapshot whose one address was never pinned: it gets a type name, found by
+def test_resolve_treats_only_named_addresses_as_objects() -> None:
+    # A snapshot whose addresses have no object to speak for them: each gets a type name, found by
     # comparing numbers, and nothing at that address is ever looked at.
     snapshot: Any = {
         "objects": [
@@ -329,6 +330,54 @@ def test_resolve_names_a_pinned_object_and_drops_one_whose_type_changed() -> Non
     assert resolution.unnamed[0].type_name == "list"
 
 
+def sampled(thing: object, **changes: object) -> Any:
+    """The part of a snapshot row that `live` reads, for an object."""
+    return {"address": id(thing), "type": id(type(thing)), "reused": False, **changes}
+
+
+def test_live_matches_an_address_to_the_object_living_there() -> None:
+    shared = {"key": "value"}
+    other = ["a", "list"]
+    rows = [sampled(shared), sampled(other, type=id(dict)), sampled(other, reused=True)]
+    alive = resolve.census()
+    # The dict is where a sample saw a dict. The list is not what the samples saw at
+    # its address (a dict, or objects of two types), so it stands for nothing.
+    assert resolve.live(rows, alive) == {id(shared): shared}
+    # Nothing sampled, nothing found; and the census is never its own answer.
+    assert resolve.live([], alive) == {}
+    assert resolve.live([sampled(alive)], alive) == {}
+
+
+def test_live_reaches_what_the_collector_does_not_track() -> None:
+    text = "".join(["un", "tracked"])
+    number = 10**30
+    pair = (number, (text,))
+    held = [pair]
+    alive = resolve.census()
+    found = resolve.live([sampled(text), sampled(pair), sampled(number)], alive)
+    assert found == {id(text): text, id(pair): pair, id(number): number}
+    del held
+
+    # A constant tuple of tuples: the collector tracks none of it, so the only way in
+    # is from the one list that holds it, through each tuple in turn.
+    nested = ((7, ("leaf", 2.5)),)
+    assert not gc.is_tracked(nested)
+    assert not gc.is_tracked(nested[0])
+    inner = nested[0][1]
+    assert resolve.live([sampled(inner), sampled(inner[1])], [[nested]]) == {
+        id(inner): inner,
+        id(inner[1]): inner[1],
+    }
+
+    # A string only the program's own namespace holds: `__main__` is no longer in
+    # `sys.modules` when the program has ended, so its module is handed over.
+    name = "".join(["only", "here"])
+    program = ModuleType("__main__")
+    program.NAME = name  # type: ignore[attr-defined]
+    assert resolve.live([sampled(name)], [], {"__main__": program}) == {id(name): name}
+    assert resolve.live([sampled(name)], [], {}) == {}
+
+
 # Runs a reproducer's shared mode under the tap, resolves what it saw, and prints it.
 RESOLVED = """
 import dataclasses, json, sys
@@ -340,8 +389,7 @@ program = __import__(sys.argv[2])
 _boot.start()
 _harness.measure(getattr(program, sys.argv[3]), 8, 0.5)
 _boot.stop()
-pinned = _boot.take_pinned()
-resolution = resolve.resolve(_boot.snapshot(), pinned)
+_, resolution = resolve.finish()
 print(json.dumps(dataclasses.asdict(resolution)))
 """
 

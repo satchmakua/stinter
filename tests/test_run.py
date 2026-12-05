@@ -123,14 +123,26 @@ def test_the_per_thread_control_is_no_finding() -> None:
     assert "Samples dropped: 0." in paragraph(result.stdout)
 
 
-def test_r2_names_the_singleton() -> None:
+def test_r2_runs_as_it_is_and_reports() -> None:
+    # At its own speed R2 waits for locks more than it fights over counters: a drop
+    # costs about what an uncontended one does, so whether any object passes the cost
+    # thresholds changes from run to run. The report is whole either way.
     result = stinter_run("--", sys.executable, str(BENCH / "r2_modern_di.py"), "shared", "0.5", "8")
     assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
     assert "Samples dropped: 0." in paragraph(result.stdout)
-    if sys.version_info < (3, 15):
-        # On 3.14 R2's drops cost about what an uncontended one does, so whether any
-        # object passes the cost thresholds changes from run to run.
-        return
+    assert report.PINNED_ANY not in paragraph(result.stdout)
+
+
+@only_3_15
+def test_r2_pinned_names_the_singleton() -> None:
+    # Pinned, R2 runs faster and its counters are what the threads meet on
+    # (DESIGN.md §9), which is the one way to see its objects named as findings.
+    result = stinter_run(
+        "--pin", "--", sys.executable, str(BENCH / "r2_modern_di.py"), "shared", "0.5", "8"
+    )
+    assert result.returncode == 0, result.stderr
+    assert report.PINNED_ANY in paragraph(result.stdout)
     # The singleton every thread resolves is named under the cache entry that holds it.
     # Which other objects pass the cost thresholds, and in what order, depends on how
     # many cores the machine has, so only the singleton's place is pinned.
@@ -213,12 +225,67 @@ def test_a_tap_that_cannot_start_leaves_the_program_running_unprofiled() -> None
 
 
 @only_3_15
-def test_no_pin_reports_by_type_only() -> None:
-    result = stinter_run(
-        "--no-pin", "--", sys.executable, str(BENCH / "r1_partial.py"), "shared", "0.5", "8"
-    )
+@pytest.mark.parametrize("mode", ["--pin", "--no-pin"])
+def test_what_outlives_the_run_is_named_however_it_is_pinned(mode: str) -> None:
+    source = BENCH / "r1_partial.py"
+    result = stinter_run(mode, "--", sys.executable, str(source), "shared", "0.5", "8")
+    assert result.returncode == 0, result.stderr
+    assert (report.PINNED_ANY in paragraph(result.stdout)) == (mode == "--pin")
+    needs_a_fight("Finding 1 of 1: reference-count contention" in result.stdout)
+    bound = line_of(source, "SHARED = functools.partial(f, 1)")
+    assert f"  Held by     the global SHARED in r1_partial.py, set at line {bound}" in result.stdout
+    assert (
+        "  Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines"
+    ) in result.stdout
+
+
+# R1's shared partial and the function it wraps, held by a function's local names:
+# both are gone when the program ends.
+BRIEF = """
+import functools, threading
+
+def main():
+    def f(x):
+        return x
+
+    shared = functools.partial(f, 1)
+
+    def work():
+        for _ in range(400_000):
+            shared()
+
+    threads = [threading.Thread(target=work) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+main()
+"""
+
+
+@only_3_15
+def test_what_the_program_drops_has_no_name_unless_it_was_pinned(tmp_path: Path) -> None:
+    program = tmp_path / "brief.py"
+    program.write_text(BRIEF)
+    result = stinter_run("--no-pin", "--", sys.executable, str(program))
     assert result.returncode == 0, result.stderr
     assert "Finding" not in result.stdout
     needs_a_fight("No finding has a name:" in paragraph(result.stdout))
-    assert "No finding has a name:" in paragraph(result.stdout)
-    assert "couldn't be kept alive to be named" in paragraph(result.stdout)
+    assert "didn't outlive the run, so nothing was left to name." in paragraph(result.stdout)
+    assert "--pin keeps such objects alive to be named" in paragraph(result.stdout)
+
+    result = stinter_run("--pin", "--", sys.executable, str(program))
+    assert result.returncode == 0, result.stderr
+    assert report.PINNED_ANY in paragraph(result.stdout)
+    needs_a_fight("Finding 1 of " in result.stdout)
+    assert "  Object      functools.partial  functools.partial(<function main.<locals>.f>, 1)" in (
+        result.stdout
+    )
+    assert "  Held by     no module global" in result.stdout
+
+
+def test_pin_and_no_pin_together_are_refused() -> None:
+    result = stinter_run("--pin", "--no-pin", "--", sys.executable, "-c", "pass")
+    assert result.returncode == 2
+    assert "not allowed with argument" in result.stderr
