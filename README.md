@@ -23,8 +23,8 @@ Finding 1 of 1: reference-count contention
 
 `stinter try --immortal module:NAME` reruns the program at 1, 2, 4, 8 and 16 threads with that
 object's counter switched off and prints both curves. On my machine, for the shared
-`functools.partial` in CPython issue 159157, that took 16 threads from 3.0 million to 182.7
-million calls a second.
+`functools.partial` in CPython issue 159157, that took 16 threads from 3.1 million to 290
+million calls a second ([measured](bench/results/README.md)).
 
 It needs no root, no hardware counters and no special Python build, so it works in containers,
 CI and WSL2. Planned for Linux x86-64 and aarch64, CPython 3.14t and 3.15t, installed from PyPI
@@ -33,10 +33,13 @@ into the free-threaded environment.
 **Status:** early, 2026-12-04. On Linux x86-64, `stinter run` runs a program under the sampler
 and prints the report: on the reproducer for CPython issue 159157 it is one finding, the
 partial bound to the global `SHARED`, with the line that calls it and `partial_vectorcall`,
-and on the per-thread control it finds nothing. `stinter curve` measures how a program
-scales, and `stinter doctor` checks the interpreter. Not built yet: the cost figure (the
-report gives time stamp ticks per drop, and on a program with many shared objects it still
-lists the ones that are shared but cheap), `stinter try`, and aarch64.
+and on the per-thread control it finds nothing. `stinter try` measures what that finding is
+worth, `stinter curve` how a program scales, and `stinter doctor` checks the interpreter.
+[bench/results](bench/results/README.md) has the first numbers. Not built yet: the cost figure
+(the report gives time stamp ticks per drop, and on a program with many shared objects it
+still lists the ones that are shared but cheap) and aarch64. One known defect: keeping a
+sampled object alive to name it can make a program run faster than it does on its own (the
+modern-di reproducer, by about two thirds); `--no-pin` avoids it, at the price of names.
 [ROADMAP.md](ROADMAP.md) has the order.
 
 ---
@@ -133,6 +136,7 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
      Note  The references are taken inside C (partial_vectorcall), not by your Python code.
            If that function is CPython's and a copy per thread isn't possible, this is
            worth reporting to CPython.
+     Test  python -m stinter try --immortal r1_partial:SHARED -- python bench/r1_partial.py shared 2 {threads}
 
    Nothing else passed the thresholds. Samples dropped: 0. Thresholds: 200 samples, 2
    threads, 20% overlap.
@@ -143,6 +147,34 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
    start the interpreter that runs Stinter: the program runs inside it, not in a second
    process.
 
+5. Measure what the finding is worth. This is the report's Test line with `--rate` added,
+   because the reproducer runs for a set time and prints its rate. It profiles the program
+   once, then runs it at 1, 2, 4, 8 and 16 threads as it is and with `SHARED` and its three
+   fields made immortal, so their reference counts are never written. It takes about three
+   minutes:
+
+   ```bash
+   uv run python -m stinter try --immortal r1_partial:SHARED --rate 'calls/s=([\d.]+)M' -- python bench/r1_partial.py shared 2 {threads}
+   ```
+
+   ```text
+   Immortal: SHARED and its .args, .func and .keywords, hot with it when profiled at 16 threads.
+
+   threads        before  SHARED immortal      gain
+         1         32.36            38.74     1.20x
+         2         10.90            76.36     7.01x
+         4          3.14           133.27    42.44x
+         8          4.83           208.94    43.26x
+        16          3.12           290.12    92.99x
+   Rates as the program printed them; gain is immortal over before.
+   Each row is the median of 5 runs, after one warm-up run. Measured on Linux 6.18.58.1-microsoft-standard-WSL2, x86_64, 32 CPUs.
+   Experiment only: the object is never freed. The fixes listed in the report get the same effect safely.
+   ```
+
+   Immortal is the experiment, not the fix: it shows what is there to gain. The fix the report
+   suggests, a partial per thread, is the program's `perthread` mode, and
+   [bench/results](bench/results/README.md) has both curves.
+
 ### Commands
 
 | Command | What it does |
@@ -151,6 +183,7 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
 | `uv run python -m stinter doctor` | Check the interpreter |
 | `uv run python -m stinter curve -- <command with {threads}>` | Measure a program at 1, 2, 4, 8 and 16 threads |
 | `uv run python -m stinter run -- python <program> <arguments>` | Run a program under the sampler and print the report |
+| `uv run python -m stinter try --immortal <module>:<NAME> -- <command with {threads}>` | Measure a program with and without one object's reference count being written |
 | `uv run python bench/r1_partial.py shared 2 8` | Run one reproducer once ([`bench/`](bench/README.md)) |
 | `uv run pytest` | Python tests |
 | `cargo test` | Rust tests (no Python needed) |

@@ -4,7 +4,7 @@
 > reference counts the threads fight over, the lines that touch them, and what it is worth
 > to fix each one, measured rather than guessed.
 
-**Status:** Designed 2026-12-02; building since 2026-12-04, M0 under way ([ROADMAP.md](ROADMAP.md) says how far). · **Language:** Rust core,
+**Status:** Designed 2026-12-02; building since 2026-12-04, M0 built ([ROADMAP.md](ROADMAP.md) says how far). · **Language:** Rust core,
 Python command line · **Stack target:** free-threaded CPython 3.14 and 3.15 on Linux x86-64 and
 aarch64, shipped as a PyPI wheel
 
@@ -539,8 +539,8 @@ objects runs once, at the end, in Python.
 ```text
  stinter run -- python3.15t app.py          (python3.15t -m stinter, in the target environment)
         |
-        |  starts the program with the tap loaded first:
-        v  python3.15t -m stinter._boot app.py ...
+        |  starts the tap, then runs the program in the same process
+        v  as a fresh __main__
  +---------------------------------------------------------------------------+
  | target process                                                            |
  |                                                                           |
@@ -580,7 +580,7 @@ stinter/
     calibrate.rs  the uncontended cost
   python/stinter/
     __main__.py     the command line
-    _boot.py        loads the tap, records thread hand-offs, runs the program with runpy
+    _boot.py        loads the tap, records thread hand-offs, runs the program in-process
     interpreter.py  which interpreters are supported, and what the rest are told
     doctor.py       the doctor's report and verdict
     resolve.py      pinned pointers to objects, holders, creation sites, lines
@@ -630,7 +630,7 @@ hands the tables to `resolve.py`; the text report is printed after the program's
 python3.15t -m stinter run [--rate 64] [--out FILE] [--no-pin] [--no-repr] [--origins]
                            [--min-share 0.01] -- <command…>
 python3.15t -m stinter report FILE.json [--all] [--json]
-python3.15t -m stinter try --immortal MODULE:NAME[.ATTR…] [--threads 1,2,4,8,16]
+python3.15t -m stinter try --immortal MODULE:NAME[.ATTR…] [--only] [--threads 1,2,4,8,16]
                            [--repeat 5] [--rate REGEX] -- <command with {threads}>
 python3.15t -m stinter curve [--threads 1,2,4,8,16] [--repeat 5] [--rate REGEX]
                              -- <command with {threads}>
@@ -695,11 +695,21 @@ objects passed the thresholds but none could be kept alive to be named (`--no-pi
 too short-lived to pin), the report says "No finding has a name" with the busiest one's type and
 line, never "nothing found".
 
-**Three parts wait for the milestone that measures them.** Until the calibration exists (M1)
+**Two parts wait for the milestone that measures them.** Until the calibration exists (M1)
 the Cost line reads "412 time stamp ticks per drop (median)", with no share of CPU time and no
 uncontended figure, and the thresholds sentence lists the three that are applied: samples,
-threads, overlap. The Test line arrives with `try` (M0.6). Until `report --all` exists the
-closing says the other objects "are not shown".
+threads, overlap. Until `report --all` exists the closing says the other objects "are not
+shown".
+
+**The Test line** is printed for a finding a module global holds, since that is how `try`
+reaches an object. It is the command as it was run, with two changes. The module is named the
+way `try` reads it: the program's own file by its name without `.py`. And the one argument
+equal to the number of threads sharing the object becomes `{threads}`; when no argument is, or
+two are, the command is printed as it was run, followed by "(with {threads} where the thread
+count goes)". It stays on one line however long, because it is there to be copied. Stinter
+can't know how a program reports its throughput, so the line has no `--rate`: a program that
+runs for a set time and prints a rate needs one added, and `try` says so when it measures
+wall time.
 
 **The JSON** (`stinter.report/1`) holds the run facts, the calibration, the thresholds, and per
 object: address, type, repr, holders, origin, threads, samples, overlap, cycles, cost share,
@@ -737,32 +747,54 @@ more. modern-di issue 435 closed for exactly this reason. The report says so if 
 ### 6.5 The immortal experiment (`try`)
 
 ```text
-python3.15t -m stinter try --immortal partial_toy:SHARED -- python3.15t partial_toy.py shared 2 {threads}
+python3.15t -m stinter try --immortal partial_toy:SHARED --rate 'calls/s=([\d.]+)M' -- python3.15t partial_toy.py shared 2 {threads}
 ```
 
-1. Runs the command at each thread count, as `curve` does: the *before* curve.
-2. Runs it again with `_boot` told to immortalize `partial_toy:SHARED` and, by default, the
-   objects listed under it as "also hot" (`--only` limits it to the named object). The moment is
-   the first `Thread.start` or `submit`: by then module globals exist and no worker has touched
-   them. The target name is resolved from `sys.modules`, then attribute by attribute.
-3. Immortalizes each with CPython's internal `_Py_SetImmortal`, found with `dlsym` (exported in
-   3.14.10 and 3.15.2, *measured*). `PyUnstable_SetImmortal` can't be used: it refuses an object
-   that isn't uniquely referenced, and a global never is.
-4. Prints both curves and the ratio at each count.
+1. **Finds what is hot with the object.** Runs the program once under the sampler, in the same
+   process, at the largest thread count, and reads off the attributes of the named object that
+   the report would list under it as "also hot" (for the partial: `.args`, `.func`,
+   `.keywords`). They are made immortal with it; on R1 they are the whole finding, since the
+   partial itself never passes through the sampled path. `--only` skips this run and makes only
+   the named object immortal.
+2. **Runs the command at each thread count twice,** as `curve` does: as it is, and with the
+   objects made immortal. Both go through the same loader (`python -m stinter.try_`, which runs
+   the program inside the interpreter the way `stinter run` does), so the one difference
+   between the two columns is the immortal objects.
+3. **The moment** is the program's first `threading.Thread.start`, which thread pools go
+   through too: by then module globals exist and no worker has touched them. The target is
+   found by name: the program's own file answers to its name without `.py` (it runs as
+   `__main__`), any other module is looked up in `sys.modules`, then attribute by attribute.
+4. **Immortalizes each** with CPython's internal `_Py_SetImmortal`, found with `dlsym` (exported
+   in 3.14.10 and 3.15.2, *measured*). `PyUnstable_SetImmortal` can't be used: it refuses an
+   object that isn't uniquely referenced, and a global never is. A `str` is refused: strings
+   become immortal through `sys.intern()`, which is also their fix (section 6.4).
+5. **Prints both curves and the ratio** at each count, a row as each count finishes.
 
 ```text
-threads   before          SHARED immortal   gain
-      1   17.3M calls/s   23.1M calls/s     1.3x
-      2    8.0M           43.7M             5.5x
-      4    5.4M           76.3M            14.2x
-      8    3.0M          133.8M            44.0x
-     16    3.0M          182.7M            61.3x
+Immortal: SHARED and its .args, .func and .keywords, hot with it when profiled at 16 threads.
+
+threads        before  SHARED immortal      gain
+      1         32.36            38.74     1.20x
+      2         10.90            76.36     7.01x
+      4          3.14           133.27    42.44x
+      8          4.83           208.94    43.26x
+     16          3.12           290.12    92.99x
+Rates as the program printed them; gain is immortal over before.
+Each row is the median of 5 runs, after one warm-up run. Measured on Linux 6.18.58.1-microsoft-standard-WSL2, x86_64, 32 CPUs.
 Experiment only: the object is never freed. The fixes listed in the report get the same effect safely.
 ```
 
-(The numbers are my *measured* runs from section 4.1.) For objects not reachable from a module,
-such as a list created per request and handed to threads, `try` says it can't target the object
-and suggests testing the per-thread-copy fix directly with `curve`.
+(*Measured* on R1 on 2026-12-04, CPython 3.15.2, in millions of calls a second;
+[bench/results](bench/results/README.md) has the run.) Without `--rate` the two columns are
+seconds of wall time and the gain is before over immortal; for a program that runs for a set
+time and prints its rate that says nothing, and `try` says to add `--rate`.
+
+When the object can't be reached from a module global, `try` says so before it prints a row:
+the module isn't loaded, it has no such global, or an attribute can't be read. For
+objects no global holds, such as a list created per request and handed to threads, it suggests
+applying the per-thread-copy fix and comparing the two programs with `curve`. If the program
+never starts a thread, or the interpreter doesn't export `_Py_SetImmortal`, nothing is made
+immortal and the run fails with that reason, never with a curve that looks like a result.
 
 ### 6.6 Supported internals and how they are found
 
@@ -863,8 +895,9 @@ split.
   4. Pinning and resolution: type, holder, the lines that touch it, the C caller.
   5. The text report in section 6.2's wording.
   6. `stinter try --immortal`, then apply the real fix, rerun the curves and publish both.
-  **Number:** R1 at 16 threads, before and after (0.17x and about 8.8x on my machine), with the
-  report naming `SHARED` first. **Test:** the report's first finding on R1 is the partial bound
+  **Number:** R1 at 16 threads, before and after (0.17x and about 8.8x on my machine on
+  2026-12-02; 0.10x and 7.72x when M0 was measured on 2026-12-04,
+  [bench/results](bench/results/README.md)), with the report naming `SHARED` first. **Test:** the report's first finding on R1 is the partial bound
   to `SHARED`, with the line of the call in the worker loop and `partial_vectorcall`; on R2, the
   singleton is named, listed under the cache entry that holds it (*measured* on 3.15.2: both
   are sampled from 15 of the 16 threads, all but the one that owns them, and section 4.3 lists
@@ -873,7 +906,8 @@ split.
   calibrated cost the cache entry and the container rank about the same, and their order
   differs between my machine and a 4-core CI runner.
 - **M1: Contention, not sharing.** Calibration, windows, the five thresholds set from the
-  benchmark, the cost lower bound, the JSON report, drop counting, overhead under 5%.
+  benchmark, the cost lower bound, the JSON report, drop counting, overhead under 5% in
+  either direction (the pin must not speed the program up either; section 9).
   **Number:** false findings on all controls (target 0) and overhead at 16 threads on R1 to R3.
 - **M2: Names and origins.** Holders through module globals and attributes, binding lines from
   `co_positions()`, thread hand-offs (6.3), `--origins`, related-object grouping, the fix
@@ -937,6 +971,19 @@ time.
   plain-language `doctor`. `--dry-run` loads and checks without patching.
 - **Pinning changes object lifetimes** for up to 256 objects. → Documented, `--no-pin`, and
   pinned objects are released before the report returns.
+- **Pinning can change how fast the program runs.** *Measured* on 2026-12-04 ([bench/results](bench/results/README.md)):
+  with the tap on, R2 at 16 threads ran about 70% *faster* than on its own, and with
+  `--no-pin` it ran at its own speed, so the pin is the cause. A pin is one more shared
+  reference, and plain references taken from another thread to the objects under `CONTAINER`,
+  with no Stinter in the process, did much the same. The likely reason, not yet shown: with a
+  standing shared reference an object's shared count never returns to zero, and CPython's
+  lock-free read gives up on an object whose shared count is zero and takes the locked path
+  instead (`_Py_TryIncRefShared` in
+  [pycore_object.h](https://github.com/python/cpython/blob/3.15/Include/internal/pycore_object.h)).
+  R1 is not affected. So on a program like R2 the profile after the pin is of a program that
+  behaves better than the one being asked about. → M1 settles it: its overhead target counts a
+  change in either direction, and until then the report is to be read with this in mind and
+  `--no-pin` shows the unpinned behaviour.
 - **WSL2 numbers aren't bare-metal numbers.** Windows' hypervisor schedules WSL2's virtual
   CPUs, so timings are noisier than on bare metal. → Every chart says where it was measured; M5 adds
   bare-metal runs.

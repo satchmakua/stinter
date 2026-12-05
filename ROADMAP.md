@@ -100,12 +100,21 @@ short for `uv run python -m stinter`.
   part of the Test moved to M1. On 3.14.10 R1 has no finding (it scales there) and R2 has 10,
   the singleton third.
 
-- [ ] **M0.6 — `stinter try --immortal`, and the real fix.** The immortal experiment
+- [x] **M0.6 — `stinter try --immortal`, and the real fix.** The immortal experiment
   (DESIGN.md §6.5), then the per-thread fix applied to R1 and both curves published in
   `bench/results/`.
-  **Test:** `stinter try --immortal r1_partial:SHARED -- python bench/r1_partial.py shared 2 {threads}`
+  **Test:** `stinter try --immortal r1_partial:SHARED --rate 'calls/s=([\d.]+)M' -- python bench/r1_partial.py shared 2 {threads}`
   prints before and after curves with a gain column. **Number:** R1 at 16 threads before and
   after (0.11x and about 8.5x on my machine on 2026-12-04), and Stinter's overhead at 16 threads, at most 10%.
+  Passed 2026-12-04 on WSL2 (CPython 3.15.2, Ryzen 9 8940HX; the processor load at each
+  measurement is in [bench/results](bench/results/README.md)). `try` printed both curves: at
+  16 threads 3.12M calls a second as it is and 290.12M with `SHARED` and its three fields
+  immortal, 92.99x (60.95x and 68.09x in two runs on a busier machine). R1 at 16 threads ran
+  at 0.10x its one-thread rate before the fix and 7.72x after. Under the sampler R1 ran 2%
+  faster on average over four pairs (between 2% slower and 6% faster), so no cost that can be
+  told from noise. The Test first had no `--rate`: R1 runs for a set time, so without it both
+  columns are the same wall time; `try` now says so. One thing found on the way goes to M1:
+  R2 runs about two thirds *faster* under the sampler, because of the pin (DESIGN.md §9).
 
 ## Phase 2 — A tool worth trusting
 
@@ -116,7 +125,8 @@ short for `uv run python -m stinter`.
   the first finding is the singleton or the cache entry that holds it, on my machine and on
   the CI runner, and the objects at the uncontended cost are no longer findings.
   **Number:** false findings on all controls (target 0) and overhead at 16 threads on R1 to R3
-  (target under 5%).
+  (target under 5% in either direction: on 2026-12-04 the pin made R2 about 65% faster, and a
+  profiler must not speed up what it measures either).
 
 - [ ] **M2 — Names and origins.** Holders through module globals and attributes, binding lines
   from `co_positions()`, thread hand-offs, `--origins`, related-object grouping, the fix

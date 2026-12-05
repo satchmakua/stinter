@@ -31,5 +31,15 @@ count goes:
 uv run python -m stinter curve --rate 'calls/s=([\d.]+)M' -- python bench/r1_partial.py shared 2 {threads}
 ```
 
+To see what a finding is worth, give the program to `stinter try` with the object the report
+named. It measures the program as it is and with that object made immortal:
+
+```bash
+uv run python -m stinter try --immortal r1_partial:SHARED --rate 'calls/s=([\d.]+)M' -- python bench/r1_partial.py shared 2 {threads}
+```
+
+The fix for R1 is its `perthread` mode: a partial per thread over the thread's own copy of the
+function. [`results/`](results/README.md) has the measured curves for all three.
+
 modern-di is pinned to 3.4.0, the release of 2026-08-30, the day its issue was written, so
 R2 keeps reproducing that code.
