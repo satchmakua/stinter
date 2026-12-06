@@ -42,11 +42,11 @@ BASELINE = findings.Baseline(uncontended=21, timer=16, cpu_ticks=491_520_000, ra
         (replace(SHARED, overlap_windows=19), False),
         (replace(SHARED, windows=0, overlap_windows=0), False),
         # Every thread at once, but a drop costs about what it costs alone: shared,
-        # not fought over. 41 ticks on average is under twice the uncontended 21; 42 is
-        # not. The median doesn't enter into it.
-        (replace(SHARED, cycles=41 * 5000), False),
-        (replace(SHARED, cycles=42 * 5000), True),
-        (replace(SHARED, cycles=42 * 5000, median_cycles=21), True),
+        # not fought over. 31.4 ticks on average is under 1.5 times the uncontended 21;
+        # 31.5 is not. The median doesn't enter into it.
+        (replace(SHARED, cycles=157_000), False),
+        (replace(SHARED, cycles=157_500), True),
+        (replace(SHARED, cycles=157_500, median_cycles=21), True),
         # Fought over, but it adds up to under 1% of the CPU time.
         (replace(SHARED, samples=1000, cycles=92_000), False),
         (replace(SHARED, samples=1000, cycles=93_000), True),

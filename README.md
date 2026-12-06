@@ -146,7 +146,7 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
      Test  python -m stinter try --immortal r1_partial:SHARED -- python bench/r1_partial.py shared 2 {threads}
 
    Nothing else passed the thresholds. Samples dropped: 0. Thresholds: 200 samples, 2
-   threads, 20% overlap, 2.0x uncontended cost, 1% of CPU time.
+   threads, 20% overlap, 1.5x uncontended cost, 1% of CPU time.
    ```
 
    "At least" is meant: the figure counts only the time inside the function that drops a

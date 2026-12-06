@@ -156,7 +156,7 @@ def test_the_document_is_versioned_and_says_where_it_was_measured() -> None:
         "min_samples": 200,
         "min_threads": 2,
         "min_overlap": 0.2,
-        "min_cost_ratio": 2.0,
+        "min_cost_ratio": 1.5,
         "min_share": 0.005,
     }
 
