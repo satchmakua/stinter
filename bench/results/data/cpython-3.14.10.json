@@ -1,0 +1,2357 @@
+{
+ "format": "stinter.hunt/1",
+ "python": "3.14.10",
+ "system": "Linux 6.18.58.1-microsoft-standard-WSL2",
+ "machine": "x86_64",
+ "processor": "AMD Ryzen 9 8940HX with Radeon Graphics",
+ "cpus": 32,
+ "commit": "3f9db29a25cf0a95dfe81f7a727771149ed34e50",
+ "date": "2026-12-06",
+ "settings": {
+  "threads": [
+   1,
+   2,
+   4,
+   8,
+   16
+  ],
+  "repeat": 5,
+  "seconds": 2.0,
+  "points": 10000000,
+  "tries": 3
+ },
+ "results": {
+  "r1": {
+   "name": "r1",
+   "load": 63.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 27.94,
+      "samples": [
+       27.94,
+       27.72,
+       27.27,
+       29.19,
+       28.34
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 33.83,
+      "samples": [
+       30.47,
+       35.75,
+       35.39,
+       33.83,
+       33.72
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 25.22,
+      "samples": [
+       21.05,
+       25.33,
+       30.32,
+       25.22,
+       17.85
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 8.05,
+      "samples": [
+       8.53,
+       8.03,
+       7.74,
+       8.05,
+       8.41
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 6.54,
+      "samples": [
+       6.81,
+       6.61,
+       6.54,
+       6.39,
+       6.27
+      ]
+     }
+    ],
+    "fixed": [
+     {
+      "threads": 1,
+      "rate": 13.35,
+      "samples": [
+       13.35,
+       14.8,
+       14.53,
+       11.58,
+       11.02
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 27.24,
+      "samples": [
+       21.12,
+       27.24,
+       28.58,
+       29.34,
+       24.38
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 58.13,
+      "samples": [
+       58.71,
+       53.47,
+       58.13,
+       58.57,
+       57.98
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 117.84,
+      "samples": [
+       95.55,
+       129.97,
+       108.05,
+       117.84,
+       136.27
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 212.82,
+      "samples": [
+       220.14,
+       214.71,
+       212.82,
+       191.94,
+       180.55
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": [],
+   "problem": null
+  },
+  "r2": {
+   "name": "r2",
+   "load": 71.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 2.41,
+      "samples": [
+       2.91,
+       2.9,
+       2.41,
+       1.98,
+       2.2
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 2.04,
+      "samples": [
+       2.04,
+       1.84,
+       1.9,
+       2.18,
+       2.44
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 1.76,
+      "samples": [
+       1.73,
+       1.76,
+       1.86,
+       2.16,
+       1.66
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 1.11,
+      "samples": [
+       1.0,
+       1.11,
+       1.05,
+       1.12,
+       1.21
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.978,
+      "samples": [
+       0.988,
+       0.996,
+       0.969,
+       0.937,
+       0.978
+      ]
+     }
+    ],
+    "fixed": [
+     {
+      "threads": 1,
+      "rate": 4.26,
+      "samples": [
+       4.34,
+       4.29,
+       4.04,
+       4.26,
+       3.8
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 5.68,
+      "samples": [
+       4.01,
+       4.72,
+       5.81,
+       5.77,
+       5.68
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 6.04,
+      "samples": [
+       5.32,
+       5.97,
+       7.0,
+       6.04,
+       7.79
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 5.27,
+      "samples": [
+       5.27,
+       5.55,
+       5.08,
+       5.47,
+       4.82
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 4.15,
+      "samples": [
+       4.15,
+       4.07,
+       4.09,
+       4.22,
+       4.21
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": [
+    {
+     "name": "Scope.APP",
+     "type": "modern_di.scope.Scope",
+     "share": 0.391478934412949,
+     "target": "modern_di.scope:Scope.APP",
+     "immortal": "",
+     "tried": [],
+     "problem": null
+    },
+    {
+     "name": "UNSET",
+     "type": "modern_di.types.UnsetType",
+     "share": 0.010185402178772182,
+     "target": "modern_di.types:UNSET",
+     "immortal": "",
+     "tried": [],
+     "problem": null
+    }
+   ],
+   "problem": null
+  },
+  "r3": {
+   "name": "r3",
+   "load": 53.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 2.49,
+      "samples": [
+       2.49,
+       1.27,
+       2.61,
+       2.99,
+       0.569
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 4.82,
+      "samples": [
+       3.25,
+       4.82,
+       4.69,
+       4.88,
+       5.12
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 5.21,
+      "samples": [
+       1.69,
+       5.38,
+       5.21,
+       4.67,
+       5.3
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 2.79,
+      "samples": [
+       3.01,
+       3.2,
+       2.6,
+       2.54,
+       2.79
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 1.38,
+      "samples": [
+       1.33,
+       1.58,
+       1.36,
+       1.59,
+       1.38
+      ]
+     }
+    ],
+    "fixed": [
+     {
+      "threads": 1,
+      "rate": 3.22,
+      "samples": [
+       3.22,
+       3.5,
+       3.31,
+       3.19,
+       2.89
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 5.85,
+      "samples": [
+       5.85,
+       6.49,
+       6.78,
+       5.0,
+       1.11
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 8.7,
+      "samples": [
+       8.01,
+       11.17,
+       10.14,
+       8.7,
+       6.0
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 15.34,
+      "samples": [
+       15.34,
+       17.56,
+       16.48,
+       15.21,
+       14.4
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 14.44,
+      "samples": [
+       14.44,
+       5.29,
+       8.62,
+       15.18,
+       21.84
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": [],
+   "problem": null
+  },
+  "pydantic": {
+   "name": "pydantic",
+   "load": 30.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.183,
+      "samples": [
+       0.183,
+       0.191,
+       0.169,
+       0.194,
+       0.169
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 0.286,
+      "samples": [
+       0.302,
+       0.311,
+       0.268,
+       0.286,
+       0.268
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 0.502,
+      "samples": [
+       0.502,
+       0.551,
+       0.46,
+       0.448,
+       0.502
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 0.526,
+      "samples": [
+       0.508,
+       0.526,
+       0.54,
+       0.49,
+       0.541
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.459,
+      "samples": [
+       0.473,
+       0.468,
+       0.459,
+       0.427,
+       0.444
+      ]
+     }
+    ],
+    "fixed": [
+     {
+      "threads": 1,
+      "rate": 0.172,
+      "samples": [
+       0.159,
+       0.172,
+       0.181,
+       0.184,
+       0.109
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 0.21,
+      "samples": [
+       0.156,
+       0.281,
+       0.288,
+       0.21,
+       0.192
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 0.311,
+      "samples": [
+       0.215,
+       0.281,
+       0.311,
+       0.413,
+       0.409
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 0.467,
+      "samples": [
+       0.49,
+       0.47,
+       0.441,
+       0.467,
+       0.464
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.452,
+      "samples": [
+       0.457,
+       0.452,
+       0.453,
+       0.435,
+       0.421
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": [],
+   "problem": null
+  },
+  "msgspec": {
+   "name": "msgspec",
+   "load": 69.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.871,
+      "samples": [
+       0.897,
+       0.871,
+       0.849,
+       0.873,
+       0.761
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 1.62,
+      "samples": [
+       1.64,
+       1.69,
+       1.55,
+       1.62,
+       1.6
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 2.59,
+      "samples": [
+       2.74,
+       2.59,
+       2.7,
+       2.37,
+       2.5
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 3.91,
+      "samples": [
+       3.56,
+       3.91,
+       3.71,
+       4.0,
+       4.06
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 5.1,
+      "samples": [
+       4.57,
+       5.53,
+       5.1,
+       5.06,
+       5.54
+      ]
+     }
+    ],
+    "fixed": [
+     {
+      "threads": 1,
+      "rate": 0.901,
+      "samples": [
+       0.901,
+       0.826,
+       0.931,
+       0.862,
+       0.918
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 1.72,
+      "samples": [
+       1.72,
+       1.72,
+       1.66,
+       1.82,
+       1.7
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 3.4,
+      "samples": [
+       3.43,
+       3.4,
+       3.51,
+       3.22,
+       3.16
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 5.62,
+      "samples": [
+       5.32,
+       5.62,
+       5.83,
+       5.44,
+       5.62
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 8.23,
+      "samples": [
+       7.84,
+       8.29,
+       8.33,
+       7.53,
+       8.23
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": [],
+   "problem": null
+  },
+  "jinja2": {
+   "name": "jinja2",
+   "load": 15.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0135,
+      "samples": [
+       0.0136,
+       0.0126,
+       0.0131,
+       0.0136,
+       0.0135
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 0.0216,
+      "samples": [
+       0.0206,
+       0.0225,
+       0.0229,
+       0.0211,
+       0.0216
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 0.03,
+      "samples": [
+       0.0324,
+       0.0358,
+       0.0291,
+       0.0284,
+       0.03
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 0.0287,
+      "samples": [
+       0.0285,
+       0.0289,
+       0.0287,
+       0.03,
+       0.0274
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.0292,
+      "samples": [
+       0.0292,
+       0.0297,
+       0.0295,
+       0.0289,
+       0.029
+      ]
+     }
+    ],
+    "fixed": [
+     {
+      "threads": 1,
+      "rate": 0.0136,
+      "samples": [
+       0.0136,
+       0.0138,
+       0.0136,
+       0.0131,
+       0.013
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 0.0241,
+      "samples": [
+       0.0241,
+       0.0234,
+       0.0246,
+       0.0237,
+       0.0244
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 0.0354,
+      "samples": [
+       0.0425,
+       0.0354,
+       0.0337,
+       0.0329,
+       0.0376
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 0.0381,
+      "samples": [
+       0.0345,
+       0.0394,
+       0.0381,
+       0.0406,
+       0.0367
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.0286,
+      "samples": [
+       0.0281,
+       0.03,
+       0.0286,
+       0.0304,
+       0.0268
+      ]
+     }
+    ]
+   },
+   "findings": [
+    {
+     "name": "Markup",
+     "type": "type",
+     "share": 0.06574924769490964,
+     "target": "jinja2.compiler:Markup",
+     "immortal": "Immortal: Markup, a finding when profiled at 16 threads.",
+     "tried": [
+      {
+       "threads": 1,
+       "before": 0.0131,
+       "immortal": 0.0139
+      },
+      {
+       "threads": 2,
+       "before": 0.024,
+       "immortal": 0.0222
+      },
+      {
+       "threads": 4,
+       "before": 0.0392,
+       "immortal": 0.041
+      },
+      {
+       "threads": 8,
+       "before": 0.0314,
+       "immortal": 0.0419
+      },
+      {
+       "threads": 16,
+       "before": 0.0304,
+       "immortal": 0.0425
+      }
+     ],
+     "problem": null
+    },
+    {
+     "name": "Markup.__new__",
+     "type": "staticmethod",
+     "share": 0.0193985931674541,
+     "target": "markupsafe:Markup.__new__",
+     "immortal": "Immortal: Markup.__new__. It was not a finding when profiled at 16 threads, so little should change.",
+     "tried": [
+      {
+       "threads": 1,
+       "before": 0.0134,
+       "immortal": 0.0139
+      },
+      {
+       "threads": 2,
+       "before": 0.0229,
+       "immortal": 0.0231
+      },
+      {
+       "threads": 4,
+       "before": 0.0323,
+       "immortal": 0.0373
+      },
+      {
+       "threads": 8,
+       "before": 0.0308,
+       "immortal": 0.0318
+      },
+      {
+       "threads": 16,
+       "before": 0.03,
+       "immortal": 0.0324
+      }
+     ],
+     "problem": null
+    }
+   ],
+   "fixed_findings": [
+    {
+     "name": "Markup",
+     "type": "type",
+     "share": 0.04881544380445339,
+     "target": "jinja2.compiler:Markup",
+     "immortal": "",
+     "tried": [],
+     "problem": null
+    },
+    {
+     "name": "Markup.__new__",
+     "type": "staticmethod",
+     "share": 0.015944374106106267,
+     "target": "markupsafe:Markup.__new__",
+     "immortal": "",
+     "tried": [],
+     "problem": null
+    }
+   ],
+   "problem": null
+  },
+  "local": {
+   "name": "local",
+   "load": 51.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.485,
+      "samples": [
+       0.485,
+       0.485,
+       0.504,
+       0.464,
+       0.47
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 0.936,
+      "samples": [
+       0.884,
+       0.936,
+       0.98,
+       0.941,
+       0.923
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 1.7,
+      "samples": [
+       1.7,
+       1.8,
+       1.68,
+       1.58,
+       1.77
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 3.03,
+      "samples": [
+       3.0,
+       3.11,
+       2.94,
+       3.19,
+       3.03
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 4.47,
+      "samples": [
+       4.46,
+       4.47,
+       4.61,
+       4.26,
+       4.7
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-object_cfunction": {
+   "name": "r4-object_cfunction",
+   "load": 62.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0189,
+      "samples": [
+       0.0177,
+       0.019,
+       0.0191,
+       0.0183,
+       0.0189
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.185,
+      "samples": [
+       0.162,
+       0.168,
+       0.185,
+       0.19,
+       0.194
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-cmodule_function": {
+   "name": "r4-cmodule_function",
+   "load": 80.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0253,
+      "samples": [
+       0.0253,
+       0.0254,
+       0.0247,
+       0.0253,
+       0.0252
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.228,
+      "samples": [
+       0.222,
+       0.211,
+       0.229,
+       0.228,
+       0.237
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-object_lookup_special": {
+   "name": "r4-object_lookup_special",
+   "load": 29.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0221,
+      "samples": [
+       0.0221,
+       0.0228,
+       0.0215,
+       0.022,
+       0.0223
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.198,
+      "samples": [
+       0.203,
+       0.198,
+       0.195,
+       0.182,
+       0.211
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-context_manager": {
+   "name": "r4-context_manager",
+   "load": 76.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0116,
+      "samples": [
+       0.0119,
+       0.0114,
+       0.0114,
+       0.0119,
+       0.0116
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.11,
+      "samples": [
+       0.116,
+       0.11,
+       0.107,
+       0.111,
+       0.11
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-mult_constant": {
+   "name": "r4-mult_constant",
+   "load": 19.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.023,
+      "samples": [
+       0.0234,
+       0.0229,
+       0.0231,
+       0.0223,
+       0.023
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.176,
+      "samples": [
+       0.197,
+       0.193,
+       0.176,
+       0.173,
+       0.174
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-generator": {
+   "name": "r4-generator",
+   "load": 76.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0313,
+      "samples": [
+       0.0319,
+       0.0312,
+       0.0313,
+       0.0305,
+       0.032
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.273,
+      "samples": [
+       0.278,
+       0.273,
+       0.228,
+       0.273,
+       0.276
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-pymethod": {
+   "name": "r4-pymethod",
+   "load": 94.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0247,
+      "samples": [
+       0.0246,
+       0.0248,
+       0.0242,
+       0.0255,
+       0.0247
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.216,
+      "samples": [
+       0.218,
+       0.225,
+       0.216,
+       0.211,
+       0.206
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-pyfunction": {
+   "name": "r4-pyfunction",
+   "load": 42.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0362,
+      "samples": [
+       0.0347,
+       0.0365,
+       0.0368,
+       0.0362,
+       0.0354
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.315,
+      "samples": [
+       0.34,
+       0.315,
+       0.342,
+       0.315,
+       0.284
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-module_function": {
+   "name": "r4-module_function",
+   "load": 82.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0219,
+      "samples": [
+       0.0229,
+       0.0217,
+       0.0219,
+       0.0228,
+       0.0204
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.21,
+      "samples": [
+       0.21,
+       0.216,
+       0.213,
+       0.195,
+       0.208
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-load_string_const": {
+   "name": "r4-load_string_const",
+   "load": 90.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0358,
+      "samples": [
+       0.0363,
+       0.0358,
+       0.0358,
+       0.0368,
+       0.0358
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.295,
+      "samples": [
+       0.314,
+       0.307,
+       0.295,
+       0.291,
+       0.284
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-load_tuple_const": {
+   "name": "r4-load_tuple_const",
+   "load": 84.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.034,
+      "samples": [
+       0.0323,
+       0.0329,
+       0.0351,
+       0.0356,
+       0.034
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.304,
+      "samples": [
+       0.304,
+       0.305,
+       0.297,
+       0.304,
+       0.318
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-create_pyobject": {
+   "name": "r4-create_pyobject",
+   "load": 76.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0238,
+      "samples": [
+       0.0235,
+       0.0231,
+       0.0238,
+       0.0242,
+       0.0241
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.206,
+      "samples": [
+       0.223,
+       0.204,
+       0.212,
+       0.206,
+       0.192
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-create_closure": {
+   "name": "r4-create_closure",
+   "load": 30.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.017,
+      "samples": [
+       0.0158,
+       0.0171,
+       0.017,
+       0.0177,
+       0.017
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.149,
+      "samples": [
+       0.149,
+       0.151,
+       0.151,
+       0.139,
+       0.13
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-create_dict": {
+   "name": "r4-create_dict",
+   "load": 71.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0308,
+      "samples": [
+       0.0321,
+       0.0296,
+       0.0308,
+       0.0299,
+       0.0315
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.268,
+      "samples": [
+       0.268,
+       0.266,
+       0.279,
+       0.274,
+       0.24
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-thread_local_read": {
+   "name": "r4-thread_local_read",
+   "load": 79.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0152,
+      "samples": [
+       0.0148,
+       0.013,
+       0.0152,
+       0.0159,
+       0.0154
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.115,
+      "samples": [
+       0.108,
+       0.116,
+       0.115,
+       0.117,
+       0.111
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-method_caller": {
+   "name": "r4-method_caller",
+   "load": 88.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0226,
+      "samples": [
+       0.0212,
+       0.0226,
+       0.0235,
+       0.0213,
+       0.0226
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.198,
+      "samples": [
+       0.2,
+       0.198,
+       0.194,
+       0.2,
+       0.185
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-instantiate_dataclass": {
+   "name": "r4-instantiate_dataclass",
+   "load": 84.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.00589,
+      "samples": [
+       0.00595,
+       0.00527,
+       0.00576,
+       0.00589,
+       0.00594
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.0441,
+      "samples": [
+       0.0404,
+       0.0441,
+       0.0446,
+       0.0437,
+       0.0467
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-instantiate_namedtuple": {
+   "name": "r4-instantiate_namedtuple",
+   "load": 87.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.00419,
+      "samples": [
+       0.0045,
+       0.00435,
+       0.00419,
+       0.00409,
+       0.00395
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 0.00461,
+      "samples": [
+       0.00416,
+       0.00461,
+       0.00471,
+       0.00418,
+       0.0051
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 0.00336,
+      "samples": [
+       0.00338,
+       0.00295,
+       0.00336,
+       0.00287,
+       0.00354
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 0.00234,
+      "samples": [
+       0.0023,
+       0.00234,
+       0.00253,
+       0.00249,
+       0.00232
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.00244,
+      "samples": [
+       0.00246,
+       0.00246,
+       0.00244,
+       0.00243,
+       0.00238
+      ]
+     }
+    ]
+   },
+   "findings": [
+    {
+     "name": "MyNamedTuple",
+     "type": "type",
+     "share": 0.11691437149363869,
+     "target": "ftscalingbench:MyNamedTuple",
+     "immortal": "Immortal: MyNamedTuple, a finding when profiled at 16 threads.",
+     "tried": [
+      {
+       "threads": 1,
+       "before": 0.00422,
+       "immortal": 0.0043
+      },
+      {
+       "threads": 2,
+       "before": 0.00506,
+       "immortal": 0.00672
+      },
+      {
+       "threads": 4,
+       "before": 0.00405,
+       "immortal": 0.00736
+      },
+      {
+       "threads": 8,
+       "before": 0.00236,
+       "immortal": 0.00382
+      },
+      {
+       "threads": 16,
+       "before": 0.0024,
+       "immortal": 0.00347
+      }
+     ],
+     "problem": null
+    },
+    {
+     "name": "MyNamedTuple.__new__",
+     "type": "staticmethod",
+     "share": 0.05789592977888247,
+     "target": "ftscalingbench:MyNamedTuple.__new__",
+     "immortal": "Immortal: MyNamedTuple.__new__. It was not a finding when profiled at 16 threads, so little should change.",
+     "tried": [
+      {
+       "threads": 1,
+       "before": 0.0042,
+       "immortal": 0.00421
+      },
+      {
+       "threads": 2,
+       "before": 0.00527,
+       "immortal": 0.00566
+      },
+      {
+       "threads": 4,
+       "before": 0.00366,
+       "immortal": 0.00475
+      },
+      {
+       "threads": 8,
+       "before": 0.0028,
+       "immortal": 0.00299
+      },
+      {
+       "threads": 16,
+       "before": 0.00245,
+       "immortal": 0.00293
+      }
+     ],
+     "problem": null
+    },
+    {
+     "name": "type.__new__",
+     "type": "builtin_function_or_method",
+     "share": 0.012976840424313189,
+     "target": "builtins:type.__new__",
+     "immortal": "Immortal: type.__new__, a finding when profiled at 16 threads.",
+     "tried": [
+      {
+       "threads": 1,
+       "before": 0.00463,
+       "immortal": 0.00466
+      },
+      {
+       "threads": 2,
+       "before": 0.00534,
+       "immortal": 0.00552
+      },
+      {
+       "threads": 4,
+       "before": 0.00441,
+       "immortal": 0.0048
+      },
+      {
+       "threads": 8,
+       "before": 0.00248,
+       "immortal": 0.00266
+      },
+      {
+       "threads": 16,
+       "before": 0.00245,
+       "immortal": 0.00256
+      }
+     ],
+     "problem": null
+    }
+   ],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-instantiate_typing_namedtuple": {
+   "name": "r4-instantiate_typing_namedtuple",
+   "load": 50.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.00424,
+      "samples": [
+       0.00409,
+       0.00439,
+       0.00434,
+       0.00385,
+       0.00424
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 0.00504,
+      "samples": [
+       0.00504,
+       0.00524,
+       0.00524,
+       0.00444,
+       0.00446
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 0.00469,
+      "samples": [
+       0.00402,
+       0.00469,
+       0.00484,
+       0.00477,
+       0.00362
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 0.00281,
+      "samples": [
+       0.00284,
+       0.00279,
+       0.00283,
+       0.00281,
+       0.00265
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.00246,
+      "samples": [
+       0.00244,
+       0.00247,
+       0.00238,
+       0.00246,
+       0.00246
+      ]
+     }
+    ]
+   },
+   "findings": [
+    {
+     "name": "MyTypingNamedTuple",
+     "type": "type",
+     "share": 0.1185233024535452,
+     "target": "ftscalingbench:MyTypingNamedTuple",
+     "immortal": "Immortal: MyTypingNamedTuple, a finding when profiled at 16 threads.",
+     "tried": [
+      {
+       "threads": 1,
+       "before": 0.00438,
+       "immortal": 0.00453
+      },
+      {
+       "threads": 2,
+       "before": 0.0052,
+       "immortal": 0.00805
+      },
+      {
+       "threads": 4,
+       "before": 0.00446,
+       "immortal": 0.00901
+      },
+      {
+       "threads": 8,
+       "before": 0.00269,
+       "immortal": 0.00422
+      },
+      {
+       "threads": 16,
+       "before": 0.00244,
+       "immortal": 0.00345
+      }
+     ],
+     "problem": null
+    },
+    {
+     "name": "MyTypingNamedTuple.__new__",
+     "type": "staticmethod",
+     "share": 0.0551815439165473,
+     "target": "ftscalingbench:MyTypingNamedTuple.__new__",
+     "immortal": "Immortal: MyTypingNamedTuple.__new__. It was not a finding when profiled at 16 threads, so little should change.",
+     "tried": [
+      {
+       "threads": 1,
+       "before": 0.00409,
+       "immortal": 0.00416
+      },
+      {
+       "threads": 2,
+       "before": 0.00462,
+       "immortal": 0.00557
+      },
+      {
+       "threads": 4,
+       "before": 0.00396,
+       "immortal": 0.00428
+      },
+      {
+       "threads": 8,
+       "before": 0.00263,
+       "immortal": 0.00302
+      },
+      {
+       "threads": 16,
+       "before": 0.00247,
+       "immortal": 0.00286
+      }
+     ],
+     "problem": null
+    },
+    {
+     "name": "type.__new__",
+     "type": "builtin_function_or_method",
+     "share": 0.012862853526481506,
+     "target": "builtins:type.__new__",
+     "immortal": "Immortal: type.__new__, a finding when profiled at 16 threads.",
+     "tried": [
+      {
+       "threads": 1,
+       "before": 0.00451,
+       "immortal": 0.00456
+      },
+      {
+       "threads": 2,
+       "before": 0.00528,
+       "immortal": 0.00595
+      },
+      {
+       "threads": 4,
+       "before": 0.00431,
+       "immortal": 0.00461
+      },
+      {
+       "threads": 8,
+       "before": 0.00258,
+       "immortal": 0.00277
+      },
+      {
+       "threads": 16,
+       "before": 0.00248,
+       "immortal": 0.00257
+      }
+     ],
+     "problem": null
+    }
+   ],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-super_call": {
+   "name": "r4-super_call",
+   "load": 60.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0145,
+      "samples": [
+       0.0148,
+       0.0145,
+       0.0148,
+       0.0142,
+       0.0142
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 0.0249,
+      "samples": [
+       0.026,
+       0.0249,
+       0.0244,
+       0.0248,
+       0.0261
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 0.0357,
+      "samples": [
+       0.0357,
+       0.0391,
+       0.0345,
+       0.035,
+       0.0388
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 0.0333,
+      "samples": [
+       0.0351,
+       0.0309,
+       0.0347,
+       0.0333,
+       0.032
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.0241,
+      "samples": [
+       0.0239,
+       0.0241,
+       0.0243,
+       0.025,
+       0.0235
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-classmethod_call": {
+   "name": "r4-classmethod_call",
+   "load": 71.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0317,
+      "samples": [
+       0.0317,
+       0.0319,
+       0.0317,
+       0.0312,
+       0.0306
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.274,
+      "samples": [
+       0.254,
+       0.268,
+       0.274,
+       0.284,
+       0.303
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-staticmethod_call": {
+   "name": "r4-staticmethod_call",
+   "load": 60.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0322,
+      "samples": [
+       0.0322,
+       0.0328,
+       0.029,
+       0.0327,
+       0.031
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.265,
+      "samples": [
+       0.265,
+       0.25,
+       0.276,
+       0.26,
+       0.275
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-descriptor": {
+   "name": "r4-descriptor",
+   "load": 62.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0206,
+      "samples": [
+       0.0203,
+       0.0206,
+       0.0209,
+       0.0218,
+       0.0195
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 0.00895,
+      "samples": [
+       0.00895,
+       0.00802,
+       0.00805,
+       0.00909,
+       0.00906
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 0.00509,
+      "samples": [
+       0.00498,
+       0.0051,
+       0.00531,
+       0.00509,
+       0.00395
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 0.00312,
+      "samples": [
+       0.00345,
+       0.00325,
+       0.00307,
+       0.00309,
+       0.00312
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.00309,
+      "samples": [
+       0.00305,
+       0.003,
+       0.00309,
+       0.0031,
+       0.0031
+      ]
+     }
+    ]
+   },
+   "findings": [
+    {
+     "name": "MyClassWithDescriptor.attr",
+     "type": "ftscalingbench.MyDescriptor",
+     "share": 0.38323488840890135,
+     "target": "ftscalingbench:MyClassWithDescriptor.attr",
+     "immortal": "",
+     "tried": [],
+     "problem": "ftscalingbench:MyClassWithDescriptor.attr is immortal already, so there is nothing to try. `try` reaches an object through a module global. To test a fix for an object no global holds, apply the fix and compare the two programs with `stinter curve`."
+    },
+    {
+     "name": "MyDescriptor.__get__",
+     "type": "function",
+     "share": 0.03991897771100727,
+     "target": "ftscalingbench:MyDescriptor.__get__",
+     "immortal": "Immortal: MyDescriptor.__get__, a finding when profiled at 16 threads.",
+     "tried": [
+      {
+       "threads": 1,
+       "before": 0.0218,
+       "immortal": 0.022
+      },
+      {
+       "threads": 2,
+       "before": 0.00949,
+       "immortal": 0.0156
+      },
+      {
+       "threads": 4,
+       "before": 0.00619,
+       "immortal": 0.0156
+      },
+      {
+       "threads": 8,
+       "before": 0.00369,
+       "immortal": 0.00713
+      },
+      {
+       "threads": 16,
+       "before": 0.00312,
+       "immortal": 0.00504
+      }
+     ],
+     "problem": null
+    }
+   ],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-deepcopy": {
+   "name": "r4-deepcopy",
+   "load": 85.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0142,
+      "samples": [
+       0.013,
+       0.0142,
+       0.0147,
+       0.0135,
+       0.0143
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 0.0215,
+      "samples": [
+       0.0215,
+       0.0224,
+       0.0211,
+       0.0216,
+       0.0179
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 0.0193,
+      "samples": [
+       0.0249,
+       0.0225,
+       0.0187,
+       0.0193,
+       0.0185
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 0.00954,
+      "samples": [
+       0.00974,
+       0.0107,
+       0.00954,
+       0.00911,
+       0.00949
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.00419,
+      "samples": [
+       0.00403,
+       0.00419,
+       0.00512,
+       0.00406,
+       0.00468
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-setattr_non_interned": {
+   "name": "r4-setattr_non_interned",
+   "load": 41.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.00403,
+      "samples": [
+       0.00403,
+       0.00385,
+       0.00403,
+       0.00294,
+       0.00404
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.034,
+      "samples": [
+       0.0335,
+       0.0353,
+       0.034,
+       0.0386,
+       0.0337
+      ]
+     }
+    ]
+   },
+   "findings": [],
+   "fixed_findings": null,
+   "problem": null
+  },
+  "r4-enum_attr": {
+   "name": "r4-enum_attr",
+   "load": 45.0,
+   "curves": {
+    "as written": [
+     {
+      "threads": 1,
+      "rate": 0.0185,
+      "samples": [
+       0.0185,
+       0.0189,
+       0.0185,
+       0.0167,
+       0.0182
+      ]
+     },
+     {
+      "threads": 2,
+      "rate": 0.0224,
+      "samples": [
+       0.0216,
+       0.023,
+       0.0224,
+       0.0213,
+       0.0225
+      ]
+     },
+     {
+      "threads": 4,
+      "rate": 0.0176,
+      "samples": [
+       0.0176,
+       0.0183,
+       0.0179,
+       0.0166,
+       0.0153
+      ]
+     },
+     {
+      "threads": 8,
+      "rate": 0.00645,
+      "samples": [
+       0.00645,
+       0.00689,
+       0.00603,
+       0.00665,
+       0.00624
+      ]
+     },
+     {
+      "threads": 16,
+      "rate": 0.00676,
+      "samples": [
+       0.00628,
+       0.00654,
+       0.00676,
+       0.00696,
+       0.00727
+      ]
+     }
+    ]
+   },
+   "findings": [
+    {
+     "name": "MyEnum.Y",
+     "type": "ftscalingbench.MyEnum",
+     "share": 0.17107833964041017,
+     "target": "ftscalingbench:MyEnum.Y",
+     "immortal": "Immortal: MyEnum.Y, a finding when profiled at 16 threads.",
+     "tried": [
+      {
+       "threads": 1,
+       "before": 0.0208,
+       "immortal": 0.0221
+      },
+      {
+       "threads": 2,
+       "before": 0.0233,
+       "immortal": 0.0238
+      },
+      {
+       "threads": 4,
+       "before": 0.0184,
+       "immortal": 0.0268
+      },
+      {
+       "threads": 8,
+       "before": 0.00697,
+       "immortal": 0.0101
+      },
+      {
+       "threads": 16,
+       "before": 0.00692,
+       "immortal": 0.00938
+      }
+     ],
+     "problem": null
+    },
+    {
+     "name": "MyEnum.Z",
+     "type": "ftscalingbench.MyEnum",
+     "share": 0.15350020664333575,
+     "target": "ftscalingbench:MyEnum.Z",
+     "immortal": "Immortal: MyEnum.Z, a finding when profiled at 16 threads.",
+     "tried": [
+      {
+       "threads": 1,
+       "before": 0.0205,
+       "immortal": 0.0213
+      },
+      {
+       "threads": 2,
+       "before": 0.0208,
+       "immortal": 0.0289
+      },
+      {
+       "threads": 4,
+       "before": 0.0187,
+       "immortal": 0.0195
+      },
+      {
+       "threads": 8,
+       "before": 0.00639,
+       "immortal": 0.00867
+      },
+      {
+       "threads": 16,
+       "before": 0.00652,
+       "immortal": 0.008
+      }
+     ],
+     "problem": null
+    },
+    {
+     "name": "MyEnum.X",
+     "type": "ftscalingbench.MyEnum",
+     "share": 0.07866499819985545,
+     "target": "ftscalingbench:MyEnum.X",
+     "immortal": "Immortal: MyEnum.X, a finding when profiled at 16 threads.",
+     "tried": [
+      {
+       "threads": 1,
+       "before": 0.0203,
+       "immortal": 0.0216
+      },
+      {
+       "threads": 2,
+       "before": 0.022,
+       "immortal": 0.03
+      },
+      {
+       "threads": 4,
+       "before": 0.0152,
+       "immortal": 0.0256
+      },
+      {
+       "threads": 8,
+       "before": 0.00586,
+       "immortal": 0.0079
+      },
+      {
+       "threads": 16,
+       "before": 0.00649,
+       "immortal": 0.00837
+      }
+     ],
+     "problem": null
+    }
+   ],
+   "fixed_findings": null,
+   "problem": null
+  }
+ }
+}
