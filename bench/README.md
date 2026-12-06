@@ -80,7 +80,23 @@ uv run python -m stinter try --immortal r1_partial:SHARED --rate 'calls/s=([\d.]
 ```
 
 The fix for R1 is its `perthread` mode: a partial per thread over the thread's own copy of the
-function. [`results/`](results/README.md) has the measured curves for all three.
+function.
+
+`hunt.py` runs all of the above on every program, with the interpreter it is started by: each
+curve as written and with its fix, `stinter run` at 16 threads, `stinter try --immortal` on
+each finding a module global holds, `stinter run` again on the controls, and the R4 screen
+over every `ftscalingbench` benchmark. It saves what it measured under `results/data/`, one
+file per interpreter, draws the curves as SVG under `results/svg/` and rewrites
+[`results/README.md`](results/README.md) from every data file there. A full run takes an hour
+or two; `--only r1,jinja2` reruns some programs and keeps the rest, `--quick` checks that
+every step runs, and `--redraw` rewrites the page without measuring.
+
+```bash
+uv run python bench/hunt.py --load 'powershell.exe -NoProfile -Command "(Get-CimInstance Win32_Processor).LoadPercentage"'
+```
+
+`--load` is any command that prints the processor load in percent; the page gives it for
+each program. Under WSL2 the load that matters is Windows', hence `powershell.exe`.
 
 modern-di is pinned to 3.4.0, the release of 2026-08-30, the day its issue was written, so
 R2 keeps reproducing that code. At its own speed R2's threads wait for locks more than they
