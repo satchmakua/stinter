@@ -210,11 +210,11 @@ windows and the drop count were built with the tap in M0.3.
   (the container, at least 1.4%). The singleton was the first finding only in the program the
   pin made. What R2 is a test of was settled the same day: lock waits, as M7's reproducer.
 
-- [ ] **M2 — Names and origins.** Holders through module globals and attributes, binding lines
+- [x] **M2 — Names and origins.** Holders through module globals and attributes, binding lines
   from `co_positions()`, thread hand-offs, `--origins`, related-object grouping, the fix
   catalogue (DESIGN.md §4.4, §6.3, §6.4). Split in four, done in order:
 
-- [ ] **M2.1 — Hand-offs and R3.** `bench/r3_nearest.py`; the calls that hand objects to threads
+- [x] **M2.1 — Hand-offs and R3.** `bench/r3_nearest.py`; the calls that hand objects to threads
   recorded while the program runs (DESIGN.md §6.3); a list, tuple or dict named for its items
   when a global holds it or a thread was handed it; "Handed to" in the report and `handed` in
   the saved one; the fix for a container fought over through its items; `try` reaching items.
@@ -223,6 +223,16 @@ windows and the drop count were built with the tap in M0.3.
   `points` is a lock wait, not a reference count: it is M7's, like R2 (DESIGN.md §9).
   **Number:** the suggested fix, applied with the slice per thread that `points` needs, scales
   R3 to at least 4x at 8 threads.
+  **Done 2026-12-05.** On CPython 3.15.2 and 3.14.10 (WSL2, Ryzen 9 8940HX), every run at 8
+  threads names `query_point` ("Held by the global query_point in r3_nearest.py, set at line
+  219"; "Handed to threads at r3_nearest.py:184 as query_point"), its three floats as `[0]`,
+  `[1]`, `[2]`, and the fix `array.array('d', query_point)`. Its share sits at the 1% bar
+  (0.6 to 1.8% of the CPU time), so some runs list it under `--all` rather than as a finding:
+  the reads' cost is in cache-line traffic the timed drop doesn't see. The fix with a slice of
+  the points per thread (`own-all`) takes 8 threads from 3.92 to 19.14 million distance checks
+  a second, **4.88x** (median of 5, 3.15.2, Windows processor load 35% before and 51% after);
+  as written, 8 threads run at 0.83x of one. Under Stinter R3 runs at its own speed (16
+  threads, 5 interleaved runs: median 1.56M alone, 1.59M under Stinter).
 
 - [x] **M2.2 — Holders through attributes.** A finding held by a class attribute, or by the
   attribute of another hot object, names it ("the class attribute `Config.CACHE`",

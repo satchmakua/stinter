@@ -45,8 +45,12 @@ were shared but not fought over. A finding is named by what holds it: a global, 
 attribute (`Config.CACHE`), another object's attribute (`SHARED.table`) or an item
 (`REGISTRY['main']`), each with the line that binds it; by the call that handed it to a thread
 (`threading.Thread(args=...)`, `ThreadPoolExecutor.submit`); and, with `--origins`, by the line
-it was created at, from a second run with tracemalloc on that is not measured. Not built yet:
-aarch64. Objects are named by matching the ones still alive when the program ends, so naming
+it was created at, from a second run with tracemalloc on that is not measured. On the
+nearest-neighbour search from the forum (`bench/r3_nearest.py`, 10 million points) it names the
+query point every thread reads, its three floats, and the line that hands it to the threads;
+its fix for that, with a slice of the points per thread for the lock wait on the points
+(which Stinter doesn't measure yet), took 8 threads from 0.83x of one thread to 4.88x (same
+machine, CPython 3.15.2, 2026-12-05). Not built yet: aarch64. Objects are named by matching the ones still alive when the program ends, so naming
 them doesn't change how the program runs: the modern-di reproducer runs within 1% of its own
 speed under Stinter. An object the program drops before it ends has no name unless `--pin`
 keeps it alive, which can change the program's timing (that reproducer runs 50% faster
