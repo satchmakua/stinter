@@ -224,23 +224,42 @@ windows and the drop count were built with the tap in M0.3.
   **Number:** the suggested fix, applied with the slice per thread that `points` needs, scales
   R3 to at least 4x at 8 threads.
 
-- [ ] **M2.2 — Holders through attributes.** A finding held by a class attribute, or by the
+- [x] **M2.2 — Holders through attributes.** A finding held by a class attribute, or by the
   attribute of another hot object, names it ("the class attribute `Config.CACHE`",
   "`SHARED.args`") with the line that binds it.
   **Test:** a program whose threads share a class attribute's object, and one whose threads
   share an object through another's attribute, each get the holder named with its line.
+  **Done 2026-12-05.** "Held by the class attribute Config.CACHE in program.py, set at line 5"
+  and "Held by the attribute SHARED.table in program.py (SHARED is set at line 9)", on CPython
+  3.15.2 and 3.14.10 (WSL2, Ryzen 9 8940HX), from two four-thread programs in
+  `tests/test_run.py`. A shared object one item deep in a global container is named the same
+  way ("the item REGISTRY['main']"). On 3.14.10 a copy from one local to another
+  (`held = cache`) reaches no decrement the tap hooks, so the programs share the object through
+  a bound method of it (`held = cache.get`), which both interpreters count.
 
-- [ ] **M2.3 — `--origins`.** A second run with `tracemalloc` on from startup, matched to the
+- [x] **M2.3 — `--origins`.** A second run with `tracemalloc` on from startup, matched to the
   first run's findings by type and holder, for the line each object was created at
   (DESIGN.md §4.4).
   **Test:** a program whose hot object is built in a function and kept in a module-level dict
   gets "created at" with that function's line, and the first run's numbers are untouched.
+  **Done 2026-12-05.** `REGISTRY["main"] = build()` gets "Created at  program.py:7", the line
+  in `build` that makes the dict, on CPython 3.15.2 and 3.14.10 (WSL2); without `--origins`
+  the line reads "not recorded; rerun with --origins". The findings are judged once, from the
+  measured run; the second run only fills in `created`, and a table test checks that no
+  number or verdict changes. A finding whose global or class attribute already gives its
+  line gets no second run at all: on R3, whose 10 million points made tracemalloc's records
+  outgrow WSL2's 7 GB, `--origins` now runs nothing extra.
 
-- [ ] **M2.4 — The rest of the fix catalogue.** `sys.intern()` for strings built at run time, the
+- [x] **M2.4 — The rest of the fix catalogue.** `sys.intern()` for strings built at run time, the
   C-extension rows (immortal at creation, deferred reference counting), and functions,
   classes, modules and code objects (DESIGN.md §6.4).
   **Test:** each row's situation as a table test, offered where it applies and nowhere else;
   no advice ever says to make an object immortal from Python.
+  **Done 2026-12-05.** `tests/test_fixes.py` gives each row its situation (a string built at
+  run time, an object made by a compiled extension and collected or not, a class, a function,
+  a module, a code object, a container fought over through its items) and checks the row is
+  offered there and nowhere else; every piece of advice is checked for "sys." immortality,
+  and the only "immortal" it may say is `PyUnstable_SetImmortal` in an extension's own C.
 
 - [ ] **M3 — The benchmark and the hunt.** R4 over all of `ftscalingbench`; the pydantic-core,
   msgspec and Jinja2 benchmarks; curves as SVG; a results page in the repository; issues or pull

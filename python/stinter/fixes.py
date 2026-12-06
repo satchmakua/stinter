@@ -4,14 +4,25 @@ Each fix says when it applies, and none is offered where it can't work. Making a
 object immortal from Python is never offered: it leaks the object, and it is what the
 `try` experiment uses to measure a fix, nothing more.
 
-This is the part of the catalogue a finding in pure Python code needs: a copy per
-thread (with items of its own, when the threads fight over a container's items), a
-thread-local handle, and what to do when C code takes the references.
+The rows, first that applies wins: a container fought over through its items gets a
+copy with items of its own; a string, `sys.intern`; a class, function, module or code
+object, whose references Python code doesn't count, a word about the C code that took
+them; an object a compiled extension made, what its author can do when creating it; and
+anything else a copy per thread or a thread-local handle, with a note when C code took
+the references.
 """
 
 from dataclasses import dataclass
 
-from stinter.resolve import Resolved
+from stinter.resolve import (
+    CLASS,
+    CODE,
+    FUNCTION,
+    MADE_IN_C,
+    MADE_IN_C_COLLECTED,
+    MODULE,
+    Resolved,
+)
 
 COPY_PER_THREAD = "copy-per-thread"
 """The fix that gives each thread its own object."""
@@ -26,6 +37,18 @@ _ARRAY_CODES = {"float": "d", "int": "q"}
 
 THREAD_LOCAL_HANDLE = "thread-local-handle"
 """The fix that keeps one object and hands each thread a handle to it."""
+
+INTERN = "intern"
+"""The fix for a string built at run time: intern it, and its count is never changed."""
+
+IMMORTAL_AT_CREATION = "immortal-at-creation"
+"""The fix an extension's author can make for an object its C code creates and never
+frees: `PyUnstable_SetImmortal` right after creating it. Done in C at creation, by the
+code that owns the object, unlike the `try` experiment."""
+
+DEFERRED_REFCOUNT = "deferred-refcount"
+"""The fix an extension's author can make for a collected object its C code creates:
+`PyUnstable_Object_EnableDeferredRefcount` soon after creating it."""
 
 BORROWED_REFERENCE = "borrowed-reference"
 """The fix for C code that takes and drops a reference on every call: borrow it there,
@@ -139,6 +162,118 @@ def own_items(found: Resolved, name: str | None) -> Advice:
     )
 
 
+def _object_why(found: Resolved) -> str:
+    """Say what is happening to an object whose own count the threads write.
+
+    Args:
+        found: The finding.
+
+    Returns:
+        One sentence.
+    """
+    return (
+        "Threads that don't own it take and drop references to this object at the line "
+        f"above, so all {found.threads} threads write the same counter."
+    )
+
+
+def interned(found: Resolved, name: str | None) -> Advice:
+    """Advise on a string the threads fight over.
+
+    Args:
+        found: The finding: a ``str``.
+        name: What the program calls it.
+
+    Returns:
+        `sys.intern` where the string is built.
+    """
+    called = name or "the string"
+    return Advice(
+        why=_object_why(found),
+        fix=(
+            f"Intern it where it is built: sys.intern({called}). The free-threaded build "
+            "never changes the count of an interned string."
+        ),
+        alternative=None,
+        note=None,
+        ids=(INTERN,),
+    )
+
+
+def counted_by_c(found: Resolved, role: str) -> Advice:
+    """Advise on a class, function, module or code object the threads fight over.
+
+    CPython defers reference counting for these, so references from Python frames are
+    not counted (DESIGN.md §6.4); the counted ones came from C code.
+
+    Args:
+        found: The finding.
+        role: Which of the four it is.
+
+    Returns:
+        A borrowed reference in that C code, or a report to CPython when it is CPython's.
+    """
+    caller = found.lines[0].caller if found.lines else None
+    operation = bytecode_operation(caller)
+    if caller is None:
+        by = "C code"
+    elif operation is None:
+        by = f"C code ({caller})"
+    else:
+        by = f"the interpreter's {operation or 'loop'}"
+    return Advice(
+        why=(
+            f"CPython already defers reference counting for a {role}, so your Python code "
+            f"takes no counted references to it; {by} took these, from all "
+            f"{found.threads} threads."
+        ),
+        fix=(
+            "If that C code is yours, use a borrowed reference on its hot path. If it is "
+            "CPython's, this is worth reporting to CPython with this report."
+        ),
+        alternative=None,
+        note=None,
+        ids=(BORROWED_REFERENCE,),
+    )
+
+
+def made_in_c(found: Resolved, name: str | None) -> Advice:
+    """Advise on an object whose type a compiled extension module defines.
+
+    Args:
+        found: The finding.
+        name: What the program calls it.
+
+    Returns:
+        What the extension's author can do when creating it, and a thread-local handle
+        for the program in the meantime.
+    """
+    extension = found.extension or "the extension"
+    if found.role == MADE_IN_C_COLLECTED:
+        fix = (
+            f"If you maintain {extension}: turn on deferred reference counting for it soon "
+            "after creating it, with PyUnstable_Object_EnableDeferredRefcount(obj) (3.14 "
+            "and later), for example in its tp_new."
+        )
+        first = DEFERRED_REFCOUNT
+    else:
+        fix = (
+            f"If you maintain {extension}: make it immortal right after creating it, in C, "
+            "with PyUnstable_SetImmortal(obj) (3.15; on 3.14 through pythoncapi-compat). "
+            "Its count then never changes."
+        )
+        first = IMMORTAL_AT_CREATION
+    return Advice(
+        why=_object_why(found),
+        fix=fix,
+        alternative=(
+            f"Keep one, and hand each thread a ft_utils.local.LocalWrapper({name or 'the object'})."
+        ),
+        note=None,
+        ids=(first, THREAD_LOCAL_HANDLE),
+    )
+
+
 def advise(found: Resolved) -> Advice:
     """Choose what to say about a finding.
 
@@ -155,6 +290,13 @@ def advise(found: Resolved) -> Advice:
         field.attribute and field.attribute.startswith("[") for field in found.fields
     ):
         return own_items(found, name)
+    if not found.fields:
+        if found.type_name == "str":
+            return interned(found, name)
+        if found.role in (CLASS, FUNCTION, MODULE, CODE):
+            return counted_by_c(found, found.role)
+        if found.role in (MADE_IN_C, MADE_IN_C_COLLECTED):
+            return made_in_c(found, name)
     if found.fields:
         why = (
             "Threads that don't own them take and drop references to this object's "

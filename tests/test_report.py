@@ -6,7 +6,7 @@ import pytest
 
 from stinter import findings, report
 from stinter.handoff import Handed
-from stinter.resolve import Field, Holder, Line, Resolved, Unnamed
+from stinter.resolve import Created, Field, Holder, Line, Resolved, Unnamed
 
 FACTS = report.RunFacts(
     version="0.1", python="3.15.2", threads=16, seconds=12.44, rate=64, dropped=0
@@ -285,6 +285,33 @@ def test_two_findings_are_numbered_and_separated() -> None:
             ),
             "the global A in app.py, set at line 3 (and 2 other globals)",
         ),
+        (
+            (
+                Holder(
+                    module="__main__",
+                    name="Config.CACHE",
+                    file="/x/app.py",
+                    line=7,
+                    kind="class attribute",
+                ),
+            ),
+            "the class attribute Config.CACHE in app.py, set at line 7",
+        ),
+        (
+            (
+                Holder("__main__", "SHARED.table", "/x/app.py", 12, kind="attribute"),
+                Holder("__main__", "OTHER.table", "/x/app.py", 13, kind="attribute"),
+            ),
+            "the attribute SHARED.table in app.py (SHARED is set at line 12) (and 1 other name)",
+        ),
+        (
+            (Holder("lib", "SHARED.table", None, None, kind="attribute"),),
+            "the attribute SHARED.table in the module lib",
+        ),
+        (
+            (Holder("__main__", "REGISTRY['main']", "/x/app.py", 4, kind="item"),),
+            "the item REGISTRY['main'] in app.py (REGISTRY is set at line 4)",
+        ),
     ],
 )
 def test_held_by(holders: tuple[Holder, ...], text: str) -> None:
@@ -496,3 +523,27 @@ def test_a_list_fought_over_through_its_items_reads_as_one_finding() -> None:
     # A handle wouldn't stop the items being counted, so there is no "Or".
     assert not any(line.startswith("  Or ") for line in text)
     assert any("array.array('d', query_point)" in line for line in text)
+
+
+def test_a_finding_nothing_places_says_how_to_find_where_it_was_created() -> None:
+    unplaced = replace(PARTIAL, holders=())
+    assert "  Created at  not recorded; rerun with --origins" in report.finding(
+        unplaced, 1, 1, BASELINE
+    )
+    assert (
+        "  Created at  not found: no name holds it, so the second run couldn't find it again"
+        in (report.finding(unplaced, 1, 1, BASELINE, origins=True))
+    )
+    item = replace(PARTIAL, holders=(Holder("__main__", "R['a']", "/x/app.py", 3, kind="item"),))
+    assert any(
+        line.startswith("  Created at  not recorded")
+        for line in report.finding(item, 1, 1, BASELINE)
+    )
+    created = replace(item, created=Created("/x/app.py", 7, "traced"))
+    text = report.finding(created, 1, 1, BASELINE)
+    assert "  Created at  app.py:7" in text
+    assert not any("not recorded" in line for line in text)
+    # A global's binding line places it: nothing more to say.
+    assert not any(
+        line.startswith("  Created at") for line in report.finding(PARTIAL, 1, 1, BASELINE)
+    )

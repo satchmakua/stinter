@@ -572,8 +572,12 @@ that reference alone made R2 run two thirds faster (section 9).
    - **A short look**: `reprlib.repr` with a 60-character limit, so `(1,)` or `{}` reads as itself
      but no secret prints in full. `--no-repr` turns it off.
    - **Who holds it**: the module globals that refer to it (every module in `sys.modules`,
-     checked with `is`), then class attributes, then, one level up, the attribute of another hot
-     object (`SHARED.args`). That gives "bound to the global `SHARED` in `partial_toy.py`".
+     checked with `is`); else the attributes of the classes modules define ("the class
+     attribute `Config.CACHE`", with the line of the class body that binds it); else, one
+     level down, the attribute of another hot object a global holds ("the attribute
+     `SHARED.table`"), or an item of a list, tuple or dict a global holds ("the item
+     `REGISTRY['main']`", in containers of up to 10,000 items). That gives "bound to the
+     global `SHARED` in `partial_toy.py`". Each is a name `try` can reach the object by.
      A list, tuple or dict is named for its items when a module global holds it or it was
      handed to a thread whole (6.3): R3's threads fight over the three floats in
      `query_point`, and the finding is the list, with the floats as its items (`[0]`, `[1]`,
@@ -586,12 +590,17 @@ that reference alone made R2 run two thirds faster (section 9).
      `STORE_NAME` or `STORE_GLOBAL` of that name and reading its line from `co_positions()`);
      for objects handed to threads, the line of the `Thread(...)` or `executor.submit(...)` call
      that passed them in (section 6.3); otherwise "created at: not recorded; rerun with
-     `--origins`".
+     `--origins`". The line that binds a global counts only for the object the global
+     holds: for an attribute or item under it, the line binds the global, not the object.
 5. **`--origins`**: a second run with `tracemalloc` started at interpreter startup, one frame
    deep, matching objects by type and holder to the first run's findings, then
    `tracemalloc.get_object_traceback(obj)` for the creation line. A separate run, because
    `tracemalloc` takes a lock on every allocation while it is on and would distort the
-   contention being measured.
+   contention being measured. The second run's output is discarded and it is not measured.
+   Only an object a name holds can be found again in another process; for any other the
+   line says so. An object whose memory came from a free list filled before tracing began
+   has no traceback (*measured* on 3.14.10 and 3.15.2: a list literal at module level), so
+   it gets no line rather than a wrong one.
 6. **The lines that touch it.** Each sample carries a code object's address and the offset of
    the instruction that was running. Code objects are long-lived and use deferred reference
    counting; at report time the address is matched by `id()` against the code objects in
@@ -876,7 +885,13 @@ within `/1`.
   keeps whole in most readers.
 - `origin` is the line that binds the global holding the object, or, for an object no global
   holds, the line that handed it to threads (`"how": "handed"`). `handed` lists every such
-  line, with what the argument was called and the call as written.
+  line, with what the argument was called and the call as written. With `--origins`, or for
+  a function, class or code object, `created` holds the creation line (`"how"`: `"traced"`
+  or `"defined"`), and the origin is that line. `role` says what kind of object it is where
+  that changes the fix (a class, function, module or code object, or one a compiled
+  extension made, with `extension` naming the module), and each holder has a `kind`
+  (`global`, `class attribute`, `attribute`, `item`). The run facts say whether `--origins`
+  ran.
 - `stinter report FILE` writes the text from the file's values and judges nothing again, so
   it prints what the run printed, and a finding stays one under whatever thresholds a later
   version applies. The figures that can be worked out from the rest (overlap, cost ratio,
@@ -919,6 +934,14 @@ applies; none is offered where it can't work.
 | A garbage-collected object created in a C extension and reached from many threads | **Deferred reference counting**: `PyUnstable_Object_EnableDeferredRefcount(obj)` (3.14), soon after creation, for example in `tp_new`. | [C API, 3.15](https://docs.python.org/3.15/c-api/object.html) |
 | References taken and dropped by C code on every call (the "inside C" line names a C function) | **Use a borrowed reference in the hot path**, if that function is yours; if it is CPython's, report it upstream with the Stinter output. | CPython issue 159157 |
 | A function, class, module or code object | Rarely a finding: CPython already uses deferred reference counting for these, so references from Python frames are not counted. If one shows up, the "inside C" line says which C code took the references; treat as the row above. | [Free-threading howto, 3.15](https://docs.python.org/3.15/howto/free-threading-python.html) |
+
+The first row that applies is the one offered. An object counts as made in a C extension when
+its type's module was loaded from a compiled file outside the standard library's own folder;
+whether the garbage collector tracks objects of its type picks between immortal at creation and
+deferred reference counting. Those two rows are the extension author's to apply, so they start
+"If you maintain ..." and keep the thread-local handle as what the program itself can do. The
+string row applies to a `str` whose own count was fought over, not to strings among a
+container's items, which the container's row covers.
 
 **No fix is offered from Python code to make an object immortal.** It can only be done through
 CPython's internals, it leaks the object, and it is what `try` uses for an experiment, nothing

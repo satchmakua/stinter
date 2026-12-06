@@ -51,6 +51,8 @@ def module(name: str, file: str | None = None, **names: object) -> ModuleType:
         ("app:SHARED", Target("app", "SHARED")),
         ("pkg.settings:CONFIG.cache.items", Target("pkg.settings", "CONFIG", ("cache", "items"))),
         ("__main__:x", Target("__main__", "x")),
+        ("app:REGISTRY['main']", Target("app", "REGISTRY", ("['main']",))),
+        ("app:Q[0].real", Target("app", "Q", ("[0]", "real"))),
     ],
 )
 def test_parse_target(text: str, target: Target) -> None:
@@ -58,7 +60,10 @@ def test_parse_target(text: str, target: Target) -> None:
     assert str(target) == text
 
 
-@pytest.mark.parametrize("text", ["SHARED", "app:", ":SHARED", "app:SHARED.", "my-app:X", "a:b:c"])
+@pytest.mark.parametrize(
+    "text",
+    ["SHARED", "app:", ":SHARED", "app:SHARED.", "my-app:X", "a:b:c", "app:Q[x]", "app:f()"],
+)
 def test_parse_target_refuses_other_shapes(text: str) -> None:
     with pytest.raises(TryError, match="--immortal takes MODULE:NAME"):
         try_.parse_target(text)
@@ -67,6 +72,7 @@ def test_parse_target_refuses_other_shapes(text: str) -> None:
 def test_target_label_is_what_the_program_writes() -> None:
     assert Target("app", "SHARED").label == "SHARED"
     assert Target("app", "APP", ("cache",)).label == "APP.cache"
+    assert Target("app", "REGISTRY", ("['main']", "cache")).label == "REGISTRY['main'].cache"
 
 
 def test_the_program_s_own_module_answers_to_its_file_name() -> None:

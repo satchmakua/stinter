@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from stinter import findings
-from stinter.resolve import Resolved, Unnamed
+from stinter.resolve import TRACED, Created, Resolved, Unnamed
 
 SHARED = Resolved(
     address=0x1000,
@@ -148,3 +148,14 @@ def test_judge_orders_findings_by_time_not_by_count() -> None:
     assert (verdict.thresholds, verdict.baseline) == (findings.DEFAULT, BASELINE)
 
     assert findings.judge([], [], BASELINE).findings == ()
+
+
+def test_a_creation_line_changes_no_number_and_no_verdict() -> None:
+    # ``--origins`` judges the first run's objects again with only `created` filled in.
+    plain = [SHARED, replace(SHARED, address=2, samples=1000, cycles=92_000)]
+    placed = [replace(each, created=Created("/w/app.py", 7, TRACED)) for each in plain]
+    before = findings.judge(plain, [], BASELINE)
+    after = findings.judge(placed, [], BASELINE)
+    assert tuple(replace(each, created=None) for each in after.findings) == before.findings
+    assert len(before.findings) == 1
+    assert tuple(replace(each, created=None) for each in after.uncontended) == before.uncontended

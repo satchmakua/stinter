@@ -12,11 +12,13 @@ import os
 import platform
 import sys
 import time
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from stinter import __version__, _boot, document, findings, handoff, report, resolve
+from stinter import __version__, _boot, document, findings, handoff, origins, report, resolve
 from stinter.interpreter import GIL_REFUSAL, current, refusal
+from stinter.resolve import TRACED, Created
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
@@ -69,6 +71,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         help="also save the report as JSON, for `stinter report FILE` to print again",
     )
     parser.add_argument(
+        "--origins",
+        action="store_true",
+        help="run the program a second time with tracemalloc on, to say where each "
+        "finding was created; the second run is not measured",
+    )
+    parser.add_argument(
         "--all",
         action="store_true",
         dest="everything",
@@ -88,7 +96,7 @@ def run(arguments: argparse.Namespace) -> int:
 
     Args:
         arguments: The parsed command line: `rate`, `min_share`, `pin`, `no_repr`,
-            `out`, `everything`, `program`.
+            `out`, `origins`, `everything`, `program`.
 
     Returns:
         The program's own exit status; 2 when the command can't be run inside this
@@ -147,12 +155,31 @@ def run(arguments: argparse.Namespace) -> int:
 
     _boot.stop()
     snapshot, resolution = resolve.finish(main, looks=not arguments.no_repr, handoffs=handoffs)
+    thresholds = findings.Thresholds(min_share=arguments.min_share)
     verdict = findings.judge(
-        resolution.objects,
-        resolution.unnamed,
-        findings.baseline(snapshot),
-        findings.Thresholds(min_share=arguments.min_share),
+        resolution.objects, resolution.unnamed, findings.baseline(snapshot), thresholds
     )
+    # Only a finding the report can't already place is worth a second run: tracemalloc
+    # slows the program down and keeps a record of every live allocation.
+    wants = origins.wanted(each for each in verdict.findings if not report.placed(each))
+    if arguments.origins and wants:
+        print(
+            "Running the program again with tracemalloc on, for --origins. "
+            "This run is not measured.",
+            file=sys.stderr,
+        )
+        found, problem = origins.second_run(command, wants)
+        if problem is not None:
+            print(f"--origins found nothing: {problem}.", file=sys.stderr)
+        objects = [
+            replace(entry, created=Created(*found[hex(entry.address)], TRACED))
+            if hex(entry.address) in found
+            else entry
+            for entry in resolution.objects
+        ]
+        verdict = findings.judge(
+            objects, resolution.unnamed, findings.baseline(snapshot), thresholds
+        )
     facts = report.RunFacts(
         version=__version__,
         python=interpreter.version_text,
@@ -161,6 +188,7 @@ def run(arguments: argparse.Namespace) -> int:
         rate=snapshot["rate"],
         dropped=snapshot["dropped"],
         pinned_any=arguments.pin == _boot.PIN_ANY,
+        origins=arguments.origins,
         command=tuple(command),
         interpreter=(
             command[0]

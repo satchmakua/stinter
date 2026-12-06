@@ -432,6 +432,7 @@ def test_r1_resolves_to_the_partial_bound_to_shared() -> None:
             "name": "SHARED",
             "file": str(source),
             "line": line_of(source, "SHARED = functools.partial(f, 1)"),
+            "kind": "global",
         }
     ]
     # The samples were of its three fields; the partial itself never passes through
@@ -508,3 +509,112 @@ def test_a_container_a_global_holds_or_a_thread_was_handed_can_be_named() -> Non
     assert any(parent is bound for parent in found)
     assert any(parent is passed for parent in found)
     assert not any(parent is passing for parent in found)
+
+
+CLASSES = """class Config:
+    LIMIT = 3
+    CACHE = {}
+
+    class Inner:
+        CACHE = []
+
+
+Config.LATER = 1
+"""
+
+
+def test_class_stores_finds_the_line_in_the_class_body() -> None:
+    code = compile(CLASSES, "app.py", "exec")
+    assert resolve.class_stores(code, "Config", "CACHE") == [3]
+    assert resolve.class_stores(code, "Config.Inner", "CACHE") == [6]
+    assert resolve.class_stores(code, "Config", "LATER") == []
+
+
+def test_class_holders_names_the_class_and_its_attribute(tmp_path: Path) -> None:
+    source = tmp_path / "app.py"
+    source.write_text(CLASSES)
+    module = ModuleType("app")
+    module.__file__ = str(source)
+    exec(compile(CLASSES, str(source), "exec"), vars(module))
+    config = vars(module)["Config"]
+    (holder,) = resolve.class_holders(config.CACHE, {"app": module})
+    assert holder == resolve.Holder("app", "Config.CACHE", str(source), 3, kind="class attribute")
+    # A class the module only imported is another module's to name.
+    elsewhere = ModuleType("elsewhere")
+    elsewhere.Config = config  # type: ignore[attr-defined]
+    assert resolve.class_holders(config.CACHE, {"elsewhere": elsewhere}) == []
+
+
+def test_attribute_holders_go_one_level_under_a_named_object() -> None:
+    table: dict[int, int] = {}
+    shared = Plain(table)
+    named = resolve.Holder("__main__", "SHARED", "/x/app.py", 12)
+    (holder,) = resolve.attribute_holders(table, [(shared, (named,)), (Plain(None), ())])
+    assert holder == resolve.Holder("__main__", "SHARED.held", "/x/app.py", 12, kind="attribute")
+    # Never two levels down.
+    deeper = resolve.Holder("__main__", "SHARED.held", None, None, kind="attribute")
+    assert resolve.attribute_holders(table, [(shared, (deeper,))]) == []
+
+
+def test_item_holders_names_the_global_and_the_item(tmp_path: Path) -> None:
+    source = tmp_path / "app.py"
+    source.write_text("REGISTRY = {}\nPAIR = (1, 2)\n")
+    module = ModuleType("app")
+    module.__file__ = str(source)
+    kept = object()
+    module.REGISTRY = {"main": kept}  # type: ignore[attr-defined]
+    module.BIG = [None] * resolve.HOLDER_ITEMS + [kept]  # type: ignore[attr-defined]
+    (holder,) = resolve.item_holders(kept, {"app": module})
+    assert holder == resolve.Holder("app", "REGISTRY['main']", str(source), 1, kind="item")
+
+
+class Collected:
+    pass
+
+
+def test_role_of_says_what_kind_of_object_changes_the_fix(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert resolve.role_of(Plain) == ("class", None)
+    assert resolve.role_of(f) == ("function", None)
+    assert resolve.role_of(sys) == ("module", None)
+    assert resolve.role_of(f.__code__) == ("code", None)
+    assert resolve.role_of({}) == (None, None)
+    # A type a compiled extension outside the standard library defines.
+    extension = ModuleType("fastlib")
+    extension.__file__ = "/site-packages/fastlib.cpython-315t-x86_64-linux-gnu.so"
+    monkeypatch.setitem(sys.modules, "fastlib", extension)
+    monkeypatch.setattr(Collected, "__module__", "fastlib")
+    assert resolve.role_of(Collected()) == ("made in C, collected", "fastlib")
+    # The standard library's own compiled modules are CPython's, not an extension's.
+    import decimal
+
+    assert resolve.role_of(decimal.Decimal(1)) == (None, None)
+
+
+LIB = Path("/usr/lib/python3.15t/lib-dynload")
+
+
+@pytest.mark.parametrize(
+    ("file", "collected", "role"),
+    [
+        ("/site/fastlib.cpython-315t-x86_64-linux-gnu.so", True, "made in C, collected"),
+        ("/site/fastlib.cpython-315t-x86_64-linux-gnu.so", False, "made in C"),
+        ("/site/fastlib.pyd", False, "made in C"),
+        (str(LIB / "_decimal.cpython-315t-x86_64-linux-gnu.so"), False, None),
+        ("/site/fastlib/__init__.py", True, None),
+        (None, False, None),
+    ],
+)
+def test_made_in(file: str | None, collected: bool, role: str | None) -> None:
+    assert resolve.made_in(file, collected=collected, standard=LIB) == role
+
+
+def test_global_owners_finds_the_global_whose_value_holds_it() -> None:
+    table: dict[str, int] = {}
+    module = ModuleType("app")
+    module.SHARED = Plain(table)  # type: ignore[attr-defined]
+    module.SLOTTED = Slotted(table)  # type: ignore[attr-defined]
+    module.Plain = Plain  # type: ignore[attr-defined]
+    found = resolve.global_owners(table, {"app": module})
+    assert sorted(holders[0].name for _, holders in found) == ["SHARED", "SLOTTED"]
+    named = resolve.attribute_holders(table, [*found, *found])
+    assert sorted(holder.name for holder in named) == ["SHARED.held", "SLOTTED.held"]

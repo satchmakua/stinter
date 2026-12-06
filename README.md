@@ -41,7 +41,12 @@ of the threads' CPU time went to dropping references to the object, at least, an
 drop cost on average beside an uncontended one timed on the same machine at start; an object that is
 shared but costs no more than that is not a finding. `stinter run --out FILE` saves the
 report as JSON, `stinter report FILE` prints it again, and `--all` lists the objects that
-were shared but not fought over. Not built yet: aarch64. Objects are named by matching the ones still alive when the program ends, so naming
+were shared but not fought over. A finding is named by what holds it: a global, a class
+attribute (`Config.CACHE`), another object's attribute (`SHARED.table`) or an item
+(`REGISTRY['main']`), each with the line that binds it; by the call that handed it to a thread
+(`threading.Thread(args=...)`, `ThreadPoolExecutor.submit`); and, with `--origins`, by the line
+it was created at, from a second run with tracemalloc on that is not measured. Not built yet:
+aarch64. Objects are named by matching the ones still alive when the program ends, so naming
 them doesn't change how the program runs: the modern-di reproducer runs within 1% of its own
 speed under Stinter. An object the program drops before it ends has no name unless `--pin`
 keeps it alive, which can change the program's timing (that reproducer runs 50% faster
@@ -227,6 +232,7 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
 | `uv run python -m stinter run -- python <program> <arguments>` | Run a program under the sampler and print the report |
 | `uv run python -m stinter run --pin -- python <program> <arguments>` | The same, keeping every hot object alive so that one the program drops can be named; this can change the program's timing |
 | `uv run python -m stinter run --out <file> -- python <program> <arguments>` | Run a program under the sampler, print the report and save it as JSON (`stinter.report/1`) |
+| `uv run python -m stinter run --origins -- python <program> <arguments>` | The same, then the program once more with tracemalloc on, to say where each finding was created; the second run is not measured |
 | `uv run python -m stinter report <file>` | Print a saved report again; `--all` also lists the objects that were shared but uncontended and the short-lived ones, `--json` prints the document |
 | `uv run python -m stinter try --immortal <module>:<NAME> -- <command with {threads}>` | Measure a program with and without one object's reference count being written |
 | `uv run python bench/r1_partial.py shared 2 8` | Run one reproducer once ([`bench/`](bench/README.md)) |

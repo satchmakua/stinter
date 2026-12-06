@@ -66,7 +66,8 @@ class Target:
         module: The module that holds it. The program's own file answers to its name
             without ``.py``, and to ``__main__``.
         name: The module global.
-        attributes: The attributes to follow from that global, in order.
+        attributes: The attributes to follow from that global, in order, and items,
+            written as ``[1]`` or ``['key']``.
     """
 
     module: str
@@ -76,7 +77,7 @@ class Target:
     @property
     def label(self) -> str:
         """The object as the program writes it, such as ``SHARED`` or ``APP.cache``."""
-        return ".".join((self.name, *self.attributes))
+        return self.name + "".join(field_label(part) for part in self.attributes)
 
     def __str__(self) -> str:
         return f"{self.module}:{self.label}"
@@ -98,11 +99,37 @@ class Hot:
     unreachable: int = 0
 
 
+def _path(expression: ast.expr) -> list[str] | None:
+    """Read a chain of attributes and constant items down to a name.
+
+    Args:
+        expression: Such as the parse of ``REGISTRY['main'].cache``.
+
+    Returns:
+        The parts in order, such as ``["REGISTRY", "['main']", "cache"]``, or None when
+        the expression is anything else.
+    """
+    if isinstance(expression, ast.Name):
+        return [expression.id]
+    if isinstance(expression, ast.Attribute):
+        head = _path(expression.value)
+        return None if head is None else [*head, expression.attr]
+    if (
+        isinstance(expression, ast.Subscript)
+        and isinstance(expression.slice, ast.Constant)
+        and type(expression.slice.value) in (int, str)
+    ):
+        head = _path(expression.value)
+        return None if head is None else [*head, f"[{expression.slice.value!r}]"]
+    return None
+
+
 def parse_target(text: str) -> Target:
     """Read an ``--immortal`` value such as ``app:SHARED`` or ``app:CONFIG.cache``.
 
     Args:
-        text: ``MODULE:NAME``, with ``.ATTRIBUTE`` added to reach further.
+        text: ``MODULE:NAME``, with ``.ATTRIBUTE`` or an item such as ``[0]`` or
+            ``['key']`` added to reach further.
 
     Returns:
         The target.
@@ -111,13 +138,16 @@ def parse_target(text: str) -> Target:
         TryError: If the text doesn't have that shape.
     """
     module, colon, path = text.partition(":")
-    names = path.split(".")
-    if not colon or not all(part.isidentifier() for part in (*module.split("."), *names)):
+    try:
+        parts = _path(ast.parse(path, mode="eval").body)
+    except SyntaxError, ValueError:
+        parts = None
+    if not colon or parts is None or not all(part.isidentifier() for part in module.split(".")):
         raise TryError(
-            "--immortal takes MODULE:NAME, such as app:SHARED, with .ATTRIBUTE added to "
-            f"reach further; not {text!r}."
+            "--immortal takes MODULE:NAME, such as app:SHARED, with .ATTRIBUTE or an item "
+            f"such as [0] added to reach further; not {text!r}."
         )
-    return Target(module=module, name=names[0], attributes=tuple(names[1:]))
+    return Target(module=module, name=parts[0], attributes=tuple(parts[1:]))
 
 
 def program_names(main: ModuleType) -> set[str]:
@@ -171,12 +201,16 @@ def locate(target: Target, modules: Mapping[str, ModuleType]) -> object:
     reached = target.name
     for attribute in target.attributes:
         try:
-            thing = getattr(thing, attribute)
+            if attribute.startswith("["):
+                thing = item(thing, attribute)
+            else:
+                thing = getattr(thing, attribute)
         except Exception as problem:  # whatever the program's own attribute access raises
+            what = f"item {attribute}" if attribute.startswith("[") else f"attribute {attribute}"
             raise Unreachable(
-                f"{target.module}:{reached} has no attribute {attribute} that can be read."
+                f"{target.module}:{reached} has no {what} that can be read."
             ) from problem
-        reached = f"{reached}.{attribute}"
+        reached = f"{reached}{field_label(attribute)}"
     return thing
 
 

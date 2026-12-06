@@ -482,3 +482,128 @@ def test_r3_names_the_query_point_and_the_line_that_hands_it_over() -> None:
         f"  Handed to   threads at r3_nearest.py:{handed} as query_point: threading.Thread(" in text
     )
     assert re.search(r"its \[0\] \(float 0\.\d+\), \[1\] \(float 0\.\d+\), \[2\]", paragraph(text))
+
+
+# Each thread makes and drops a bound method of the shared dict, which holds a reference to
+# it. On 3.14.10 a plain copy from one local to another (`held = cache`) reaches no shared
+# decrement the tap sees, so the programs fight this way on both interpreters.
+CLASSY = """\
+import threading
+
+
+class Config:
+    CACHE = {"key": 1}
+
+
+def work():
+    cache = Config.CACHE
+    for _ in range(3_000_000):
+        held = cache.get
+
+
+threads = [threading.Thread(target=work) for _ in range(4)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+"""
+
+BOXED = """\
+import threading
+
+
+class Box:
+    def __init__(self):
+        self.table = {"key": 1}
+
+
+SHARED = Box()
+
+
+def work():
+    table = SHARED.table
+    for _ in range(3_000_000):
+        held = table.get
+
+
+threads = [threading.Thread(target=work) for _ in range(4)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+"""
+
+
+@pytest.mark.parametrize(
+    ("source", "held"),
+    [
+        (CLASSY, "  Held by     the class attribute Config.CACHE in program.py, set at line 5"),
+        (
+            BOXED,
+            "  Held by     the attribute SHARED.table in program.py (SHARED is set at line 9)",
+        ),
+    ],
+)
+def test_an_object_reached_through_an_attribute_is_named_by_it(
+    tmp_path: Path, source: str, held: str
+) -> None:
+    program = tmp_path / "program.py"
+    program.write_text(source)
+    result = stinter_run("--all", "--", sys.executable, str(program))
+    assert result.returncode == 0, result.stderr
+    assert held in result.stdout
+
+
+REGISTERED = """\
+import threading
+
+REGISTRY = {}
+
+
+def build():
+    return {"key": 1}
+
+
+def work():
+    item = REGISTRY["main"]
+    for _ in range(500_000):
+        held = item.get
+
+
+REGISTRY["main"] = build()
+threads = [threading.Thread(target=work) for _ in range(8)]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+"""
+
+
+def test_origins_finds_where_a_finding_was_created(tmp_path: Path) -> None:
+    program = tmp_path / "program.py"
+    program.write_text(REGISTERED)
+    held = "  Held by     the item REGISTRY['main'] in program.py (REGISTRY is set at line 3)"
+    first = stinter_run("--", sys.executable, str(program))
+    assert first.returncode == 0, first.stderr
+    needs_a_fight("Finding 1 of 1" in first.stdout)
+    assert held in first.stdout
+    assert "  Created at  not recorded; rerun with --origins" in first.stdout
+
+    again = stinter_run("--origins", "--", sys.executable, str(program))
+    assert again.returncode == 0, again.stderr
+    assert "Running the program again with tracemalloc on, for --origins." in again.stderr
+    assert held in again.stdout
+    assert "  Created at  program.py:7" in again.stdout
+
+
+def test_origins_does_not_run_again_for_a_finding_its_binding_line_places(
+    tmp_path: Path,
+) -> None:
+    program = tmp_path / "program.py"
+    program.write_text(CLASSY)
+    result = stinter_run("--origins", "--", sys.executable, str(program))
+    assert result.returncode == 0, result.stderr
+    needs_a_fight("Finding 1 of 1" in result.stdout)
+    assert "set at line 5" in result.stdout
+    assert "Created at" not in result.stdout
+    assert "Running the program again" not in result.stderr

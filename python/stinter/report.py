@@ -6,6 +6,7 @@ values as JSON and reads them back, so a saved report prints as the run printed 
 """
 
 import math
+import re
 import shlex
 import textwrap
 from collections.abc import Sequence
@@ -24,7 +25,18 @@ from stinter.findings import (
 )
 from stinter.fixes import advise, bytecode_operation
 from stinter.handoff import Handed
-from stinter.resolve import Field, Holder, Line, Resolved, Unnamed
+from stinter.resolve import (
+    ATTRIBUTE,
+    CLASS_ATTRIBUTE,
+    GLOBAL,
+    ITEM,
+    Created,
+    Field,
+    Holder,
+    Line,
+    Resolved,
+    Unnamed,
+)
 
 WIDTH = 88
 """The widest a wrapped sentence of the report gets."""
@@ -72,6 +84,8 @@ class RunFacts:
         machine: The processor architecture, such as ``x86_64``.
         cpus: The processors the program could use; 0 when unknown.
         started: When the run began, as an ISO 8601 time in UTC.
+        origins: Whether a second run looked for where the findings were created
+            (``--origins``).
     """
 
     version: str
@@ -87,6 +101,7 @@ class RunFacts:
     machine: str = ""
     cpus: int = 0
     started: str = ""
+    origins: bool = False
 
 
 def plural(count: int, noun: str) -> str:
@@ -119,24 +134,31 @@ def header(facts: RunFacts) -> str:
 
 
 def held_by(holders: tuple[Holder, ...]) -> str:
-    """Say which global holds a finding.
+    """Say which name holds a finding.
 
     Args:
-        holders: The module globals that refer to the object.
+        holders: The names the object is reached by (`resolve.Holder`).
 
     Returns:
         The first holder with its file and line, a count of the others, or a plain
-        statement that no module global holds it.
+        statement that nothing names it.
     """
     if not holders:
         return "no module global"
     first = holders[0]
     where = PurePath(first.file).name if first.file else f"the module {first.module}"
-    text = f"the global {first.name} in {where}"
-    if first.line is not None:
-        text += f", set at line {first.line}"
+    if first.kind in (ATTRIBUTE, ITEM):
+        root = re.split(r"[.\[]", first.name, maxsplit=1)[0]
+        text = f"the {first.kind} {first.name} in {where}"
+        if first.line is not None:
+            text += f" ({root} is set at line {first.line})"
+    else:
+        text = f"the {first.kind} {first.name} in {where}"
+        if first.line is not None:
+            text += f", set at line {first.line}"
     if len(holders) > 1:
-        text += f" (and {plural(len(holders) - 1, 'other global')})"
+        others = "other global" if first.kind == GLOBAL else "other name"
+        text += f" (and {plural(len(holders) - 1, others)})"
     return text
 
 
@@ -184,6 +206,46 @@ def handed_to(handed: tuple[Handed, ...]) -> str:
     if len(handed) > 1:
         text += f" (and {plural(len(handed) - 1, 'other call')})"
     return text
+
+
+NOT_RECORDED = "not recorded; rerun with --origins"
+"""What "Created at" says of a finding nothing else places (DESIGN.md §4.4)."""
+
+NOT_FOUND = "not found: no name holds it, so the second run couldn't find it again"
+"""What "Created at" says of such a finding when ``--origins`` ran and couldn't place it."""
+
+
+def created_at(created: Created) -> str:
+    """Say where an object was created.
+
+    Args:
+        created: Where.
+
+    Returns:
+        The file's name and the line.
+    """
+    return f"{PurePath(created.file).name}:{created.line}"
+
+
+def placed(found: Resolved) -> bool:
+    """Say whether the report gives a line a finding came from.
+
+    Args:
+        found: The finding.
+
+    Returns:
+        True when a creation line, a hand-off, or the line that binds a global or class
+        attribute holding it is known. The line an item's or attribute's holder gives
+        binds the global above it, not the object.
+    """
+    return bool(
+        found.created
+        or found.handed
+        or any(
+            holder.line is not None and holder.kind in (GLOBAL, CLASS_ATTRIBUTE)
+            for holder in found.holders
+        )
+    )
 
 
 def line_text(line: Line, total: int) -> str:
@@ -346,13 +408,15 @@ def named(found: Resolved, baseline: Baseline) -> list[str]:
         baseline: What its cost is measured against.
 
     Returns:
-        The Object, Held by, Handed to, Shared by, Cost, Touched at and Also hot lines.
+        The Object, Held by, Handed to, Created at, Shared by, Cost, Touched at and Also
+        hot lines.
     """
     look = f"  {found.look}" if found.look else ""
     lines = [
         f"  Object      {found.type_name}{look}",
         f"  Held by     {held_by(found.holders)}",
         *(labelled("Handed to", handed_to(found.handed)) if found.handed else []),
+        *([f"  Created at  {created_at(found.created)}"] if found.created else []),
         shared_by(found),
         *cost(found, baseline),
         *touched_at(found.lines, found.samples),
@@ -364,7 +428,13 @@ def named(found: Resolved, baseline: Baseline) -> list[str]:
 
 
 def finding(
-    found: Resolved, number: int, of: int, baseline: Baseline, test: str | None = None
+    found: Resolved,
+    number: int,
+    of: int,
+    baseline: Baseline,
+    test: str | None = None,
+    *,
+    origins: bool = False,
 ) -> list[str]:
     """Write one finding.
 
@@ -374,11 +444,14 @@ def finding(
         of: How many findings the report has.
         baseline: What its cost is measured against.
         test: The command that measures what fixing it is worth, from `try_command`.
+        origins: Whether ``--origins`` ran, for what to say when nothing places it.
 
     Returns:
         The finding's lines, in the layout of DESIGN.md §6.2.
     """
     lines = [f"Finding {number} of {of}: reference-count contention", *named(found, baseline)]
+    if not placed(found):
+        lines.insert(3, f"  Created at  {NOT_FOUND if origins else NOT_RECORDED}")
     advice = advise(found)
     lines.append("")
     lines.extend(labelled("Why", advice.why, column=6))
@@ -597,7 +670,16 @@ def render(facts: RunFacts, verdict: Verdict, *, everything: bool = False) -> st
     lines = [header(facts), ""]
     for number, found in enumerate(verdict.findings, 1):
         test = try_command(found, facts.command, facts.interpreter)
-        lines.extend(finding(found, number, len(verdict.findings), verdict.baseline, test))
+        lines.extend(
+            finding(
+                found,
+                number,
+                len(verdict.findings),
+                verdict.baseline,
+                test,
+                origins=facts.origins,
+            )
+        )
         lines.append("")
     if everything:
         for number, found in enumerate(verdict.uncontended, 1):

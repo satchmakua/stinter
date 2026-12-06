@@ -17,13 +17,15 @@ import linecache
 import re
 import reprlib
 import sys
+import sysconfig
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import (
     CellType,
     CodeType,
     FrameType,
+    FunctionType,
     GetSetDescriptorType,
     MemberDescriptorType,
     ModuleType,
@@ -77,21 +79,87 @@ _HAVE_GC = 1 << 14
 _SOMETIMES_UNTRACKED = (tuple, frozenset, dict)
 
 
+GLOBAL = "global"
+"""A holder that is a module global."""
+
+CLASS_ATTRIBUTE = "class attribute"
+"""A holder that is an attribute of a class a module defines, such as ``Config.CACHE``."""
+
+ATTRIBUTE = "attribute"
+"""A holder that is the attribute of another hot object a module global holds, such as
+``SHARED.table``."""
+
+ITEM = "item"
+"""A holder that is an item of a list, tuple or dict a module global holds, such as
+``REGISTRY['main']``."""
+
+HOLDER_ITEMS = 10_000
+"""A global's container is searched for an object only when it has at most this many
+items; a list of ten million points is passed by."""
+
+
 @dataclass(frozen=True, slots=True)
 class Holder:
-    """A module global that refers to an object.
+    """A name the program reaches an object by: a module global, or one level under one.
 
     Attributes:
         module: The module's name, such as ``__main__``.
-        name: The global's name.
+        name: The global's name, or the dotted path from it, such as ``Config.CACHE``.
         file: The module's source file, or None when it has none.
         line: The first line of that file that binds the name, or None when unknown.
+            For an `ATTRIBUTE`, the line that binds the global it hangs from.
+        kind: `GLOBAL`, `CLASS_ATTRIBUTE`, `ATTRIBUTE` or `ITEM`.
     """
 
     module: str
     name: str
     file: str | None
     line: int | None
+    kind: str = GLOBAL
+
+
+CLASS = "class"
+"""A finding that is a class."""
+
+FUNCTION = "function"
+"""A finding that is a function."""
+
+MODULE = "module"
+"""A finding that is a module."""
+
+CODE = "code"
+"""A finding that is a code object."""
+
+MADE_IN_C = "made in C"
+"""A finding whose type a compiled extension module defines, not tracked by the garbage
+collector."""
+
+MADE_IN_C_COLLECTED = "made in C, collected"
+"""A finding whose type a compiled extension module defines, tracked by the garbage
+collector."""
+
+_COMPILED = (".so", ".pyd")
+
+DEFINED = "defined"
+"""A creation line that is a function's, class's or code object's own definition."""
+
+TRACED = "traced"
+"""A creation line `tracemalloc` gave in a second run (``--origins``)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Created:
+    """Where an object was created.
+
+    Attributes:
+        file: The source file.
+        line: The line.
+        how: `DEFINED` or `TRACED`.
+    """
+
+    file: str
+    line: int
+    how: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,7 +212,9 @@ class Resolved:
         address: The object's address.
         type_name: Its type, such as ``functools.partial``.
         look: A short ``repr``, or None when looks are off.
-        holders: The module globals that refer to it.
+        holders: The names it is reached by: the module globals that are it, else the
+            class attributes, else the attribute of another hot object, else an item of
+            a global's container (`Holder`).
         fields: The sampled objects it refers to, by attribute name. Not empty when
             the samples were of its fields and not of the object itself.
         lines: The source lines that dropped the references, most sampled first.
@@ -155,6 +225,12 @@ class Resolved:
         cycles: The sum of the sampled calls' time stamp ticks.
         median_cycles: The median ticks of one sampled call.
         handed: The calls that handed it to threads (DESIGN.md §6.3).
+        created: Where it was created, when that is known: a definition line, or the
+            line ``--origins`` found.
+        role: What kind of object it is, where that changes the fix: `CLASS`,
+            `FUNCTION`, `MODULE`, `CODE`, `MADE_IN_C` or `MADE_IN_C_COLLECTED`; None for
+            anything else.
+        extension: For an object made in C, the extension module that defines its type.
     """
 
     address: int
@@ -170,6 +246,9 @@ class Resolved:
     cycles: int
     median_cycles: int
     handed: tuple[Handed, ...] = ()
+    created: Created | None = None
+    role: str | None = None
+    extension: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +356,104 @@ def stores(code: CodeType, name: str) -> list[int]:
     return lines
 
 
+def role_of(thing: object) -> tuple[str | None, str | None]:
+    """Say what kind of object a finding is, where that changes what fixes it.
+
+    Args:
+        thing: The object.
+
+    Returns:
+        Its role, and for an object made in C the extension module that defines its
+        type: a module loaded from a compiled file outside the standard library.
+    """
+    if isinstance(thing, type):
+        return CLASS, None
+    if isinstance(thing, FunctionType):
+        return FUNCTION, None
+    if isinstance(thing, ModuleType):
+        return MODULE, None
+    if isinstance(thing, CodeType):
+        return CODE, None
+    kind = type(thing)
+    file = getattr(sys.modules.get(kind.__module__), "__file__", None)
+    role = made_in(
+        file if isinstance(file, str) else None,
+        collected=bool(kind.__flags__ & _HAVE_GC),
+        standard=Path(sysconfig.get_path("platstdlib")).resolve(),
+    )
+    return role, kind.__module__ if role else None
+
+
+def made_in(file: str | None, *, collected: bool, standard: Path) -> str | None:
+    """Decide whether a type's module makes its objects in C, outside CPython.
+
+    Args:
+        file: The file the type's module was loaded from, or None.
+        collected: Whether the garbage collector tracks the type's objects.
+        standard: The folder of the standard library's compiled modules.
+
+    Returns:
+        `MADE_IN_C_COLLECTED` or `MADE_IN_C` for a compiled module outside the standard
+        library, else None.
+    """
+    if file is None or not file.endswith(_COMPILED):
+        return None
+    if Path(file).resolve().is_relative_to(standard):
+        return None
+    return MADE_IN_C_COLLECTED if collected else MADE_IN_C
+
+
+def defined_at(thing: object) -> Created | None:
+    """Give a function, class or code object's own definition line.
+
+    Args:
+        thing: The object.
+
+    Returns:
+        Where it is defined, or None for any other object or one with no source file.
+    """
+    code = getattr(thing, "__code__", None) if isinstance(thing, FunctionType) else thing
+    if isinstance(code, CodeType):
+        return Created(code.co_filename, code.co_firstlineno, DEFINED)
+    if isinstance(thing, type):
+        line = vars(thing).get("__firstlineno__")
+        module = sys.modules.get(thing.__module__)
+        file = getattr(module, "__file__", None)
+        if isinstance(line, int) and isinstance(file, str):
+            return Created(file, line, DEFINED)
+    return None
+
+
+def class_stores(code: CodeType, qualname: str, name: str) -> list[int]:
+    """Find the lines of a class body that bind one of its attributes.
+
+    Args:
+        code: The compiled module the class is defined in.
+        qualname: The class's qualified name, such as ``Config``.
+        name: The attribute's name.
+
+    Returns:
+        The line numbers, without repeats, in order.
+    """
+    lines: list[int] = []
+    waiting = [code]
+    while waiting:
+        current = waiting.pop()
+        if current.co_qualname == qualname and current is not code:
+            for instruction in dis.get_instructions(current):
+                position = instruction.positions
+                line = position.lineno if position is not None else None
+                if (
+                    instruction.opname == "STORE_NAME"
+                    and instruction.argval == name
+                    and line
+                    and line not in lines
+                ):
+                    lines.append(line)
+        waiting.extend(constant for constant in current.co_consts if isinstance(constant, CodeType))
+    return lines
+
+
 def module_code(module: ModuleType) -> CodeType | None:
     """Compile a module's source again, to look at its bytecode.
 
@@ -326,6 +503,172 @@ def global_holders(thing: object, modules: Mapping[str, ModuleType]) -> list[Hol
                     name=name,
                     file=file if isinstance(file, str) else None,
                     line=lines[0] if lines else None,
+                )
+            )
+    return holders
+
+
+def class_holders(thing: object, modules: Mapping[str, ModuleType]) -> list[Holder]:
+    """Find the class attributes that are an object, in the classes modules define.
+
+    Only classes a module binds to one of its globals, and defines itself, are looked
+    at; only their own attributes, not those they inherit.
+
+    Args:
+        thing: The object.
+        modules: The modules to look through, by name.
+
+    Returns:
+        One holder per class attribute that is `thing`, the program's own module first,
+        each with the line of the class body that binds it where that can be found.
+    """
+    holders = []
+    for module_name, module in sorted(
+        modules.items(), key=lambda item: (item[0] != "__main__", item[0])
+    ):
+        names = getattr(module, "__dict__", None)
+        if not isinstance(names, dict):
+            continue
+        classes = [
+            value
+            for value in list(names.values())
+            if isinstance(value, type) and getattr(value, "__module__", None) == module_name
+        ]
+        found = [
+            (kind, attribute)
+            for kind in classes
+            for attribute, value in list(vars(kind).items())
+            if value is thing
+        ]
+        if not found:
+            continue
+        code = module_code(module)
+        file = getattr(module, "__file__", None)
+        for kind, attribute in found:
+            lines = class_stores(code, kind.__qualname__, attribute) if code is not None else []
+            holders.append(
+                Holder(
+                    module=module_name,
+                    name=f"{kind.__qualname__}.{attribute}",
+                    file=file if isinstance(file, str) else None,
+                    line=lines[0] if lines else None,
+                    kind=CLASS_ATTRIBUTE,
+                )
+            )
+    return holders
+
+
+def attribute_holders(
+    thing: object, others: Iterable[tuple[object, Sequence[Holder]]]
+) -> list[Holder]:
+    """Find the attributes of named objects that are an object, one level down.
+
+    Args:
+        thing: The object.
+        others: Objects that a global or a class attribute holds (other hot objects,
+            and `global_owners`), each with its holders.
+
+    Returns:
+        One holder per such object whose attribute is `thing`: named by the path from
+        that holder, such as ``SHARED.table``, with the line that binds it. An object
+        listed twice gives one holder.
+    """
+    holders: list[Holder] = []
+    seen: set[int] = set()
+    for owner, held in others:
+        if owner is thing or not held or held[0].kind in (ATTRIBUTE, ITEM) or id(owner) in seen:
+            continue
+        seen.add(id(owner))
+        attribute = attribute_of(owner, thing)
+        if attribute is None:
+            continue
+        first = held[0]
+        holders.append(
+            Holder(
+                module=first.module,
+                name=f"{first.name}.{attribute}",
+                file=first.file,
+                line=first.line,
+                kind=ATTRIBUTE,
+            )
+        )
+    return holders
+
+
+def global_owners(
+    thing: object, modules: Mapping[str, ModuleType]
+) -> list[tuple[object, Sequence[Holder]]]:
+    """Find the module globals whose value refers to an object, to name it through them.
+
+    The object's referrers come from the garbage collector; an instance that keeps its
+    attributes in a ``__dict__`` is reached through that dict. Modules, classes and
+    functions are passed by: a class's attributes are `class_holders`' to name.
+
+    Args:
+        thing: The object.
+        modules: The modules whose globals count.
+
+    Returns:
+        Each global's value that refers to `thing`, with the global as its holder.
+    """
+    referrers = gc.get_referrers(thing)
+    candidates = [each for each in referrers if not isinstance(each, _NOT_PARENTS)]
+    for each in referrers:
+        if type(each) is dict:
+            candidates.extend(
+                owner
+                for owner in gc.get_referrers(each)
+                if getattr(owner, "__dict__", None) is each and not isinstance(owner, type)
+            )
+    found: list[tuple[object, Sequence[Holder]]] = []
+    for owner in candidates:
+        if isinstance(owner, ModuleType | type | FunctionType):
+            continue
+        holders = global_holders(owner, modules)
+        if holders:
+            found.append((owner, holders))
+    return found
+
+
+def item_holders(thing: object, modules: Mapping[str, ModuleType]) -> list[Holder]:
+    """Find the items of module globals' lists, tuples and dicts that are an object.
+
+    Args:
+        thing: The object.
+        modules: The modules to look through, by name.
+
+    Returns:
+        One holder per item that is `thing`, such as ``REGISTRY['main']``, the program's
+        own module first, each with the line that binds the global. Containers of more
+        than `HOLDER_ITEMS` items are passed by.
+    """
+    holders = []
+    for module_name, module in sorted(
+        modules.items(), key=lambda item: (item[0] != "__main__", item[0])
+    ):
+        names = getattr(module, "__dict__", None)
+        if not isinstance(names, dict):
+            continue
+        found = [
+            (name, place)
+            for name, value in list(names.items())
+            if type(value) in _CONTAINERS
+            and _holds(value, thing, HOLDER_ITEMS)
+            and (place := item_of(value, thing)) is not None
+        ]
+        if not found:
+            continue
+        code = module_code(module)
+        file = getattr(module, "__file__", None)
+        for name, place in found:
+            lines = stores(code, name) if code is not None else []
+            holders.append(
+                Holder(
+                    module=module_name,
+                    name=f"{name}{place}",
+                    file=file if isinstance(file, str) else None,
+                    line=lines[0] if lines else None,
+                    kind=ITEM,
                 )
             )
     return holders
@@ -414,18 +757,19 @@ def named_containers(
     return found
 
 
-def _holds(container: object, thing: object) -> bool:
+def _holds(container: object, thing: object, limit: int = ITEMS) -> bool:
     """Say whether a small list, tuple or dict holds an object as one of its items.
 
     Args:
         container: The container.
         thing: The object.
+        limit: The most items a container may have to be looked into.
 
     Returns:
         True when `thing` is among its items (a dict's values), looked at only when it
-        has no more than `handoff.ITEMS` of them.
+        has no more than `limit` of them.
     """
-    if not isinstance(container, list | tuple | dict) or len(container) > ITEMS:
+    if not isinstance(container, list | tuple | dict) or len(container) > limit:
         return False
     values = list(container.values()) if isinstance(container, dict) else list(container)
     return any(value is thing for value in values)
@@ -799,7 +1143,7 @@ def resolve(
                 address=address,
                 type_name=type_name(type(thing)),
                 look=describe(thing),
-                holders=tuple(global_holders(thing, modules)),
+                holders=tuple(global_holders(thing, modules) or class_holders(thing, modules)),
                 fields=tuple(
                     sorted(
                         (
@@ -825,8 +1169,29 @@ def resolve(
                 cycles=sum(row["cycles"] for row in counted),
                 median_cycles=lead["median_cycles"],
                 handed=handed(thing, handoffs),
+                created=defined_at(thing),
+                role=role_of(thing)[0],
+                extension=role_of(thing)[1],
             )
         )
+    # One level down: an object nothing names may be the attribute of one that is named,
+    # or an item of a global's container.
+    named_ones = [(owners[entry.address], entry.holders) for entry in objects if entry.holders]
+    objects = [
+        entry
+        if entry.holders
+        else replace(
+            entry,
+            holders=tuple(
+                attribute_holders(
+                    owners[entry.address],
+                    [*named_ones, *global_owners(owners[entry.address], modules)],
+                )
+                or item_holders(owners[entry.address], modules)
+            ),
+        )
+        for entry in objects
+    ]
     objects.sort(key=lambda entry: (-entry.samples, entry.address))
     unnamed.sort(key=lambda entry: (-entry.samples, entry.address))
     return Resolution(objects=tuple(objects), unnamed=tuple(unnamed))

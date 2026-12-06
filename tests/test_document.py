@@ -156,6 +156,7 @@ def test_the_document_is_versioned_and_says_where_it_was_measured() -> None:
         "rate": 64,
         "dropped": 3,
         "pinned_any": True,
+        "origins": False,
         "system": "Linux 6.18.58.1-microsoft-standard-WSL2",
         "machine": "x86_64",
         "cpus": 32,
@@ -183,11 +184,20 @@ def test_a_finding_holds_what_the_design_lists() -> None:
         "type": "functools.partial",
         "repr": "functools.partial(<function f>, 1)",
         "holders": [
-            {"module": "__main__", "name": "SHARED", "file": "/work/partial_toy.py", "line": 19},
-            {"module": "settings", "name": "ALSO", "file": None, "line": None},
+            {
+                "module": "__main__",
+                "name": "SHARED",
+                "file": "/work/partial_toy.py",
+                "line": 19,
+                "kind": "global",
+            },
+            {"module": "settings", "name": "ALSO", "file": None, "line": None, "kind": "global"},
         ],
         "origin": {"how": "bound", "file": "/work/partial_toy.py", "line": 19},
         "handed": [],
+        "role": None,
+        "extension": None,
+        "created": None,
         "threads": 16,
         "samples": 5000,
         "windows": 100,
@@ -258,13 +268,18 @@ def test_the_rest_have_the_same_keys_and_nothing_to_fix() -> None:
     assert (gone["type"], gone["lines"]) == (None, [])
 
 
-def test_a_document_from_before_hand_offs_were_recorded_still_reads() -> None:
+def test_a_document_from_before_hand_offs_and_holder_kinds_still_reads() -> None:
     written = saved()
     for group in ("findings", "uncontended", "short_lived"):
         for entry in written[group]:
             del entry["handed"]
+        del entry["created"], entry["role"], entry["extension"]
+        for holder in entry["holders"]:
+            del holder["kind"]
+    del written["run"]["origins"]
     _, verdict = document.parse(written)
     assert verdict.uncontended[0].handed == ()
+    assert verdict.findings[0].holders[0].kind == "global"
 
 
 def test_without_a_tick_rate_no_cpu_seconds_are_claimed() -> None:

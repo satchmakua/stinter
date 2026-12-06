@@ -91,11 +91,100 @@ def test_advice_for_an_object_the_bytecode_drops() -> None:
     assert fixes.advise(replace(by_bytecode, lines=())).note is None
 
 
-def test_no_advice_ever_says_to_make_an_object_immortal() -> None:
-    for found in (PARTIAL, replace(PARTIAL, fields=(), holders=(), lines=())):
+ALONE = replace(PARTIAL, fields=())
+
+
+def every_kind() -> list[Resolved]:
+    return [
+        PARTIAL,
+        replace(PARTIAL, fields=(), holders=(), lines=()),
+        replace(ALONE, type_name="str"),
+        *(replace(ALONE, role=role) for role in ("class", "function", "module", "code")),
+        replace(ALONE, role="made in C", extension="fastlib._core"),
+        replace(ALONE, role="made in C, collected", extension="fastlib._core"),
+        replace(PARTIAL, type_name="list", fields=items("float")),
+    ]
+
+
+def test_no_advice_ever_says_to_make_an_object_immortal_from_python() -> None:
+    for found in every_kind():
         advice = fixes.advise(found)
         text = " ".join(filter(None, (advice.why, advice.fix, advice.alternative, advice.note)))
-        assert "immortal" not in text.lower()
+        if found.role == "made in C":
+            # The one row that may: the extension's own C code, as it creates the object.
+            assert (
+                "If you maintain fastlib._core: make it immortal right after creating it, in C, "
+                "with PyUnstable_SetImmortal(obj)"
+            ) in text
+            assert "sys." not in text
+        else:
+            assert "immortal" not in text.lower()
+
+
+def test_each_row_is_offered_in_its_situation_and_nowhere_else() -> None:
+    offered = [fixes.advise(found).ids for found in every_kind()]
+    assert offered == [
+        # A partial whose fields C code takes: a copy, a handle, and the C caller's note.
+        ("copy-per-thread", "thread-local-handle", "borrowed-reference"),
+        ("copy-per-thread", "thread-local-handle"),
+        ("intern",),
+        *[("borrowed-reference",)] * 4,
+        ("immortal-at-creation", "thread-local-handle"),
+        ("deferred-refcount", "thread-local-handle"),
+        ("own-items",),
+    ]
+    rows = [row for ids in offered for row in ids]
+    for once in ("intern", "immortal-at-creation", "deferred-refcount", "own-items"):
+        assert rows.count(once) == 1, once
+
+
+def test_a_string_is_interned() -> None:
+    advice = fixes.advise(replace(ALONE, type_name="str"))
+    assert advice.fix == (
+        "Intern it where it is built: sys.intern(SHARED). The free-threaded build never "
+        "changes the count of an interned string."
+    )
+    assert (advice.alternative, advice.ids) == (None, ("intern",))
+    # A string among a container's items is the container's to fix.
+    assert fixes.advise(replace(PARTIAL, type_name="str")).ids != ("intern",)
+
+
+@pytest.mark.parametrize(
+    ("caller", "by"),
+    [
+        ("partial_vectorcall", "C code (partial_vectorcall)"),
+        ("_TAIL_CALL_LOAD_ATTR", "the interpreter's LOAD_ATTR"),
+        ("_PyEval_EvalFrameDefault", "the interpreter's loop"),
+        (None, "C code"),
+    ],
+)
+def test_a_function_or_class_was_counted_by_c_code(caller: str | None, by: str) -> None:
+    found = replace(ALONE, role="function", lines=(replace(LINE, caller=caller),))
+    advice = fixes.advise(found)
+    assert advice.why == (
+        "CPython already defers reference counting for a function, so your Python code "
+        f"takes no counted references to it; {by} took these, from all 16 threads."
+    )
+    assert advice.fix.startswith("If that C code is yours, use a borrowed reference")
+    assert advice.ids == ("borrowed-reference",)
+
+
+def test_an_object_made_in_c_is_fixed_where_it_is_created() -> None:
+    collected = fixes.advise(replace(ALONE, role="made in C, collected", extension="fastlib"))
+    assert collected.fix == (
+        "If you maintain fastlib: turn on deferred reference counting for it soon after "
+        "creating it, with PyUnstable_Object_EnableDeferredRefcount(obj) (3.14 and later), "
+        "for example in its tp_new."
+    )
+    assert (
+        collected.alternative
+        == "Keep one, and hand each thread a ft_utils.local.LocalWrapper(SHARED)."
+    )
+    assert collected.ids == ("deferred-refcount", "thread-local-handle")
+    assert fixes.advise(replace(ALONE, role="made in C")).ids == (
+        "immortal-at-creation",
+        "thread-local-handle",
+    )
 
 
 def items(*kinds: str) -> tuple[Field, ...]:

@@ -23,7 +23,7 @@ from stinter.findings import Baseline, Sampled, Thresholds, Verdict
 from stinter.fixes import advise
 from stinter.handoff import Handed
 from stinter.report import RunFacts
-from stinter.resolve import Field, Holder, Line, Resolved, Unnamed
+from stinter.resolve import GLOBAL, Created, Field, Holder, Line, Resolved, Unnamed
 
 FAMILY = "stinter.report/"
 """What the format name of every version starts with."""
@@ -105,7 +105,9 @@ def _named(
     """
     first = found.holders[0] if found.holders else None
     origin = None
-    if first is not None and first.file is not None and first.line is not None:
+    if found.created is not None:
+        origin = {"how": found.created.how, "file": found.created.file, "line": found.created.line}
+    elif first is not None and first.file is not None and first.line is not None:
         origin = {"how": BOUND, "file": first.file, "line": first.line}
     elif found.handed:
         origin = {"how": HANDED, "file": found.handed[0].file, "line": found.handed[0].line}
@@ -114,7 +116,13 @@ def _named(
         "type": found.type_name,
         "repr": found.look,
         "holders": [
-            {"module": holder.module, "name": holder.name, "file": holder.file, "line": holder.line}
+            {
+                "module": holder.module,
+                "name": holder.name,
+                "file": holder.file,
+                "line": holder.line,
+                "kind": holder.kind,
+            }
             for holder in found.holders
         ],
         "origin": origin,
@@ -122,6 +130,11 @@ def _named(
             {"file": each.file, "line": each.line, "argument": each.argument, "text": each.text}
             for each in found.handed
         ],
+        "role": found.role,
+        "extension": found.extension,
+        "created": None
+        if found.created is None
+        else {"file": found.created.file, "line": found.created.line, "how": found.created.how},
         **_measured(found, baseline),
         "lines": [_line(line, found.samples) for line in found.lines],
         "related": [
@@ -156,6 +169,9 @@ def _unnamed(entry: Unnamed, baseline: Baseline) -> dict[str, object]:
         "holders": [],
         "origin": None,
         "handed": [],
+        "role": None,
+        "extension": None,
+        "created": None,
         **_measured(entry, baseline),
         "lines": [_line(line, entry.samples) for line in entry.lines],
         "related": [],
@@ -194,6 +210,7 @@ def build(facts: RunFacts, verdict: Verdict) -> dict[str, object]:
             "rate": facts.rate,
             "dropped": facts.dropped,
             "pinned_any": facts.pinned_any,
+            "origins": facts.origins,
             "system": facts.system,
             "machine": facts.machine,
             "cpus": facts.cpus,
@@ -276,6 +293,17 @@ class _Part:
             True when the object has the key, whatever it holds.
         """
         return key in self._values
+
+    def present(self, key: str) -> bool:
+        """Say whether a key is there and holds something.
+
+        Args:
+            key: The key.
+
+        Returns:
+            True when the object has the key and it isn't null.
+        """
+        return self._values.get(key) is not None
 
     def _get(self, key: str) -> object:
         """Read a key that has to be there.
@@ -504,6 +532,7 @@ def _resolved(part: _Part) -> Resolved:
                 name=holder.text("name"),
                 file=holder.text_or_none("file"),
                 line=holder.whole_or_none("line"),
+                kind=holder.text("kind") if holder.has("kind") else GLOBAL,
             )
             for holder in part.parts("holders")
         ),
@@ -532,7 +561,25 @@ def _resolved(part: _Part) -> Resolved:
             )
             for each in (part.parts("handed") if part.has("handed") else [])
         ),
+        created=_created(part),
+        role=part.text_or_none("role") if part.has("role") else None,
+        extension=part.text_or_none("extension") if part.has("extension") else None,
     )
+
+
+def _created(part: _Part) -> Created | None:
+    """Read where an object was created, from a document that may predate the key.
+
+    Args:
+        part: The object.
+
+    Returns:
+        Where it was created, or None.
+    """
+    if not part.present("created"):
+        return None
+    created = part.part("created")
+    return Created(file=created.text("file"), line=created.whole("line"), how=created.text("how"))
 
 
 def _short_lived(part: _Part) -> Unnamed:
@@ -589,6 +636,7 @@ def parse(document: object) -> tuple[RunFacts, Verdict]:
         rate=run.whole("rate"),
         dropped=run.whole("dropped"),
         pinned_any=run.flag("pinned_any"),
+        origins=run.flag("origins") if run.has("origins") else False,
         command=run.texts("command"),
         interpreter=run.text("interpreter"),
         system=run.text("system"),
