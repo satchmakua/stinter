@@ -15,6 +15,7 @@ part that starts processes, so they can be tested with tables.
 """
 
 import argparse
+import math
 import os
 import platform
 import re
@@ -165,9 +166,13 @@ def format_value(value: float) -> str:
         value: The number.
 
     Returns:
-        Two decimals below a thousand; whole numbers with separators from there up.
+        Whole numbers with separators from a thousand up; below that two decimals, or
+        more below 1, so the value keeps three significant figures (``0.0123``).
     """
-    return f"{value:,.0f}" if abs(value) >= 1000 else f"{value:.2f}"
+    if abs(value) >= 1000:
+        return f"{value:,.0f}"
+    places = 2 if abs(value) >= 1 or value == 0 else 2 - math.floor(math.log10(abs(value)))
+    return f"{value:.{places}f}"
 
 
 def header(unit: str) -> str:

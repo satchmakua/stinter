@@ -100,6 +100,10 @@ def test_speedup_for_wall_time_is_the_inverse_ratio() -> None:
         (999.994, "999.99"),
         (1234.5, "1,234"),
         (2.5e6, "2,500,000"),
+        (0.0428, "0.0428"),
+        (0.185, "0.185"),
+        (0.5, "0.500"),
+        (0.0, "0.00"),
     ],
 )
 def test_format_value(value: float, expected: str) -> None:

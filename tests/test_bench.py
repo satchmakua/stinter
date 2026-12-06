@@ -7,9 +7,12 @@ from pathlib import Path
 
 import pytest
 
+sys.path.insert(0, str(Path(__file__).parent.parent / "bench"))
+import _harness  # noqa: E402
+
 BENCH = Path(__file__).parent.parent / "bench"
 LINE = re.compile(
-    r"calls/s=\d+\.\d\dM  (\w+) (\w+), (\d+) threads?, 0\.1 s, CPython 3\.\d+\.\d+, GIL (on|off)"
+    r"calls/s=\d+\.\d{2,}M  (\w+) (\w+), (\d+) threads?, 0\.1 s, CPython 3\.\d+\.\d+, GIL (on|off)"
 )
 
 
@@ -31,6 +34,14 @@ def reproducer(*arguments: str) -> subprocess.CompletedProcess[str]:
         ("r1_partial", "perthread", 2),
         ("r2_modern_di", "shared", 2),
         ("r2_modern_di", "isolated", 2),
+        ("lib_pydantic", "shared", 2),
+        ("lib_pydantic", "perthread", 2),
+        ("lib_msgspec", "shared", 2),
+        ("lib_msgspec", "perthread", 2),
+        ("lib_jinja2", "shared", 2),
+        ("lib_jinja2", "perthread", 2),
+        ("r4_ftscaling", "deepcopy", 2),
+        ("r4_ftscaling", "object_cfunction", 1),
     ],
 )
 def test_reproducer_prints_one_rate_line(program: str, mode: str, threads: int) -> None:
@@ -49,3 +60,18 @@ def test_reproducer_refuses_bad_arguments(arguments: tuple[str, ...]) -> None:
     result = reproducer("r1_partial.py", *arguments)
     assert result.returncode == 2
     assert "usage: python bench/r1_partial.py" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("rate", "text"),
+    [
+        (3_390_000, "3.39"),
+        (290_120_000, "290.12"),
+        (185_000, "0.185"),
+        (12_340, "0.0123"),
+        (999, "0.000999"),
+        (0, "0.00"),
+    ],
+)
+def test_a_slow_rate_keeps_three_significant_figures(rate: float, text: str) -> None:
+    assert _harness.millions(rate) == text

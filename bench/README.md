@@ -12,6 +12,13 @@ and a control that shares nothing.
 | `r3_nearest.py` | `shared` | The module-level `points` and `query_point`, handed to every thread ([forum thread](https://discuss.python.org/t/slower-performance-with-disable-gil-on-threaded-nearest-neighbor-benchmark-10m-points/95365)) |
 | `r3_nearest.py` | `own-query` | `points` only: each thread reads its own `array.array("d", query_point)` |
 | `r3_nearest.py` | `own-all` | Nothing that costs: each thread also slices the points it searches for itself |
+| `r4_ftscaling.py` | any `ftscalingbench` benchmark | Whatever that benchmark shares; R4 is the ones that don't scale on the interpreter at hand |
+| `lib_pydantic.py` | `shared` | One pydantic `TypeAdapter` for a nested model, validating each thread's own JSON |
+| `lib_pydantic.py` | `perthread` | Nothing of pydantic's: each thread builds its own adapter |
+| `lib_msgspec.py` | `shared` | One msgspec JSON `Decoder` for a nested `Struct`, decoding each thread's own message |
+| `lib_msgspec.py` | `perthread` | Nothing of msgspec's but the `Struct` types: each thread builds its own decoder |
+| `lib_jinja2.py` | `shared` | One Jinja2 `Environment` and compiled `Template`, rendering each thread's own data |
+| `lib_jinja2.py` | `perthread` | Each thread's own environment and template, but MarkupSafe's `Markup` class, which every escape goes through |
 | `local_compute.py` | `local` | Nothing: each thread folds its own list of floats into a sum |
 | `vendor/ftscalingbench.py` | those that scale | Nothing that costs: CPython's scaling benchmarks that scale 6x or more at 16 threads on the interpreter at hand |
 
@@ -29,6 +36,14 @@ calls/s=5.05M  r1_partial shared, 8 threads, 2 s, CPython 3.15.2, GIL off
 The arguments are the mode, the seconds each thread runs for, and the thread count. Every
 thread warms up for 0.2 seconds first, then all of them start the measured run together.
 The rate is calls per second, all threads added up.
+
+`r4_ftscaling.py` takes the name of one of `ftscalingbench`'s benchmarks as its mode: a call
+is one run of that benchmark's function at a work scale of 1, so `stinter curve` and
+`stinter try` read it like the rest (`python bench/r4_ftscaling.py deepcopy 2 16`). The
+`lib_` programs make thousands of calls a second, not millions, so the rate keeps three
+significant figures (`calls/s=0.0428M`). The libraries are pinned in the `bench` dependency
+group: pydantic 2.14.4 (pydantic-core 2.50.5), msgspec 0.23.0, Jinja2 3.1.6 and MarkupSafe
+3.0.4, each with free-threaded wheels for 3.14 and 3.15.
 
 `r3_nearest.py` does a set amount of work, a search over ten million points (`--points`
 changes it), so it takes the mode and the thread count only: `python bench/r3_nearest.py

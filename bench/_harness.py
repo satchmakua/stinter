@@ -10,6 +10,7 @@ slot of a list once, after its loop has finished.
 """
 
 import argparse
+import math
 import platform
 import sys
 import threading
@@ -69,6 +70,21 @@ def describe_interpreter() -> str:
     return f"{platform.python_implementation()} {version}, GIL {gil}"
 
 
+def millions(rate: float) -> str:
+    """Write a rate in millions, with two decimals and at least three significant figures.
+
+    Args:
+        rate: Calls per second.
+
+    Returns:
+        For example ``3.39`` for 3,390,000 and ``0.0123`` for 12,300, so a program that
+        makes thousands of calls a second still shows how it scales.
+    """
+    value = rate / 1e6
+    places = 2 if value <= 0 else max(2, 2 - math.floor(math.log10(value)))
+    return f"{value:.{places}f}"
+
+
 def result_line(program: str, mode: str, threads: int, seconds: float, rate: float) -> str:
     """Format the one line a reproducer prints.
 
@@ -84,7 +100,7 @@ def result_line(program: str, mode: str, threads: int, seconds: float, rate: flo
     """
     plural = "" if threads == 1 else "s"
     return (
-        f"calls/s={rate / 1e6:.2f}M  {program} {mode}, {threads} thread{plural}, "
+        f"calls/s={millions(rate)}M  {program} {mode}, {threads} thread{plural}, "
         f"{seconds:g} s, {describe_interpreter()}"
     )
 

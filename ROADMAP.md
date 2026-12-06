@@ -276,6 +276,30 @@ windows and the drop count were built with the tap in M0.3.
   requests upstream where Stinter finds something.
   **Test:** one command reruns the whole benchmark and rewrites the results page.
   **Number:** findings per library, each with its immortal-experiment gain; at least one
+  upstream pull request. Split in four, done in order:
+
+- [ ] **M3.1 — The libraries' benchmarks.** `bench/lib_pydantic.py`, `bench/lib_msgspec.py` and
+  `bench/lib_jinja2.py` (DESIGN.md §7.1), each with a `shared` mode (one long-lived object every
+  thread uses, as a web server would) and a `perthread` mode (one per thread), on the
+  `calls/s=` harness; the libraries pinned in the `bench` dependency group.
+  **Test:** each runs on 3.14t and 3.15t with the GIL off; `stinter run` on each `shared` mode
+  at 16 threads prints a report, and its findings are written down with their `try` gains.
+
+- [ ] **M3.2 — R4.** `bench/r4_ftscaling.py` runs one `ftscalingbench` benchmark per mode on the
+  same harness, so `curve`, `run` and `try` read it like the other programs; R4 is the
+  benchmarks that don't scale on the interpreter at hand.
+  **Test:** `stinter run` on each of R4's benchmarks at 16 threads; every finding is checked by
+  `try --immortal` and counts as false unless it raises throughput by at least 10%
+  (DESIGN.md §7.2).
+
+- [ ] **M3.3 — One command for the whole benchmark.** `bench/hunt.py` runs every program's
+  curves, `stinter run` and `try` on each finding, draws the curves as SVG (matplotlib, in the
+  `bench` group) and rewrites `bench/results/README.md` from what it measured.
+  **Test:** one command reruns the whole benchmark and rewrites the results page.
+
+- [ ] **M3.4 — Upstream.** For each finding worth reporting, an issue or pull request to its
+  project, with the before and after curves.
+  **Number:** findings per library, each with its immortal-experiment gain; at least one
   upstream pull request.
 
 ## Phase 3 — Release
