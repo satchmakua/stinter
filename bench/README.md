@@ -59,5 +59,5 @@ function. [`results/`](results/README.md) has the measured curves for all three.
 modern-di is pinned to 3.4.0, the release of 2026-08-30, the day its issue was written, so
 R2 keeps reproducing that code. At its own speed R2's threads wait for locks more than they
 fight over counters, so Stinter's report for it is "No reference-count contention found",
-or one finding at the edge of the thresholds. It is the reproducer for lock waits, which
-Stinter doesn't measure yet.
+or a few findings at the edge of the thresholds, about 1% of the CPU time each. It is the
+reproducer for lock waits, which Stinter doesn't measure yet.

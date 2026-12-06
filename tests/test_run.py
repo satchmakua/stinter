@@ -195,7 +195,7 @@ def test_min_share_raises_the_bar() -> None:
     assert result.returncode == 0, result.stderr
     # No object takes 99% of the CPU time, so R1's finding is no longer one.
     assert "Finding" not in result.stdout
-    assert "1.5x uncontended cost, 99% of CPU time." in paragraph(result.stdout)
+    assert "2.0x uncontended cost, 99% of CPU time." in paragraph(result.stdout)
 
 
 def test_the_program_s_exit_status_and_arguments_pass_through() -> None:

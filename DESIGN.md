@@ -422,7 +422,7 @@ one step is the floor of any single timing, and medians come out as multiples of
 MIN_SAMPLES = 200          # enough to trust the figures
 MIN_THREADS = 2
 MIN_OVERLAP = 0.20         # share of its windows in which 2+ threads sampled it
-MIN_COST_RATIO = 1.5       # its mean cycles per drop / the calibrated uncontended median
+MIN_COST_RATIO = 2.0       # its mean cycles per drop / the calibrated uncontended median
 MIN_SHARE = 0.01           # estimated share of the threads' CPU time (below)
 
 def is_finding(o: Sampled, base: Baseline, t: Thresholds = DEFAULT) -> bool:
@@ -460,16 +460,23 @@ that share an object without fighting over it. Two of them changed:
   its one-thread rate, and still most of its drops cost what they cost alone: the contention
   is in the slow ones, so every median sits at one step of the counter. The mean, 45 to 61
   ticks against 23 (1.9x to 2.6x over 2026-12-04 and 05), sees it.
-- **The bar is 1.5x, not 2.0x.** R1's lowest mean at 2 threads is 1.87x, too close to 2.0;
-  an uncontended drop averages 1.0x by definition. 1.5x keeps the margin on both sides. An
-  object can average 4x to 5x its uncontended cost when a few of its drops meet another
-  thread (`ftscalingbench`'s `deepcopy` helpers do) and still be a small fraction of the
-  time; the share test is what keeps those out: they took 0.1 to 0.2%.
+- **The bar stays at 2.0x, now on the mean.** R1's finding at 2 threads leads with an object
+  whose drop averages 2.3x to 2.6x (53 to 59 ticks against 23, in 8 of 8 runs), so it is
+  found; its least-hot field can average 1.9x, and the group still names the partial. A bar
+  of 1.5x was tried and let in objects that are only shared: on the 4-core CI runner, R2 at 8
+  threads gave 8 findings whose drops averaged 1.5x to 1.7x (84 to 95 ticks against 56),
+  each 1.8 to 5.5% of the CPU time because they are dropped so often. At 2.0x the same run
+  here (`taskset -c 0-3`) has none, in 3 of 3. An object can also average 4x to 5x its
+  uncontended cost when a few of its drops meet another thread (`ftscalingbench`'s
+  `deepcopy` helpers do) and still be a small part of the time: the share test keeps those
+  out, at 0.1 to 0.2%.
 
 The sample, thread, overlap and share thresholds stay at 200, 2, 20% and 1%: no control came
-near them, and R1 passes each by a wide margin at every thread count. R2 at its own speed has
-means five to nine times its medians and may give one finding at the edge; it waits for locks
-and is M7's reproducer (section 9), so it is not a control. `deepcopy` is not one either: it
+near them, and R1 passes each by a wide margin at every thread count. R2 at its own speed
+waits for locks and is M7's reproducer (section 9), so it is not a control. Read by the mean,
+its objects' drops cost 7x to 14x the uncontended one at 16 threads on all 16 cores, and its
+report there has none to four findings at the edge, each about 1% of the CPU time: a real
+cost, small beside its lock waits. `deepcopy` is not one either: it
 scales 1.9x, and Stinter names why, the frozenset `copy._atomic_types` that every call checks
 (at least 19% of the CPU time). That is R4's business (section 7.1).
 
@@ -783,7 +790,7 @@ Finding 1 of 1: reference-count contention
 
 Nothing else passed the thresholds. 3 shared but uncontended objects and 2 short-lived
 objects are listed with --all. Samples dropped: 0. Thresholds: 200 samples, 2 threads,
-20% overlap, 1.5x uncontended cost, 1% of CPU time.
+20% overlap, 2.0x uncontended cost, 1% of CPU time.
 ```
 
 When nothing passes: "No reference-count contention found. If the program still doesn't scale,
@@ -820,7 +827,7 @@ Shared but uncontended 2 of 18
   Cost        at least 0.8% of the threads' CPU time goes to dropping references to it
               (24 ticks per drop on average; 24 when uncontended on this machine)
   Touched at  resolver_compiler.py:321   container.scope == scope   16 threads   100% of samples   bytecode: COMPARE_OP
-  Short of    1.5x uncontended cost, 1% of CPU time
+  Short of    2.0x uncontended cost, 1% of CPU time
 
 Short-lived 1 of 2
   Object      dict, gone before the program ended
@@ -998,7 +1005,7 @@ measures):
 | Id | Program | Known contended object | Fix to apply |
 |---|---|---|---|
 | R1 | One shared `functools.partial` called in a loop (CPython [159157](https://github.com/python/cpython/issues/159157)), 3.15 | the partial, its `args`, `keywords`, `func` | a partial per thread over its own copy of `f` |
-| R2 | modern-di resolving one singleton from N threads ([435](https://github.com/modern-python/modern-di/issues/435)), pinned at the release current on 2026-08-30 | none among its reference counts: at its own speed the threads wait on the locks that failed lock-free slot reads fall back to (section 9). It is M7's lock-wait reproducer; until M7 the right report for it is "No reference-count contention found" | resolve once per thread, or a `LocalWrapper` |
+| R2 | modern-di resolving one singleton from N threads ([435](https://github.com/modern-python/modern-di/issues/435)), pinned at the release current on 2026-08-30 | none among its reference counts: at its own speed the threads wait on the locks that failed lock-free slot reads fall back to (section 9). It is M7's lock-wait reproducer; until M7 its report has no finding, or a few at the edge of the thresholds, about 1% of the CPU time each | resolve once per thread, or a `LocalWrapper` |
 | R3 | Nearest neighbour over 10 million 3-D points ([forum](https://discuss.python.org/t/slower-performance-with-disable-gil-on-threaded-nearest-neighbor-benchmark-10m-points/95365), [code](https://github.com/basileMarchand/benchmark_python3.14_nogil)), time measured with `perf_counter` | `points` and `query_point`, handed to every thread | slices and copies, as Oscar Benjamin suggested |
 | R4 | The `ftscalingbench` benchmarks that report "slower" on 3.15.2 at 16 threads | whatever Stinter finds; each finding is checked by the immortal experiment | per finding |
 
@@ -1031,7 +1038,7 @@ shared by every request thread, which is the pattern that contends.
   operations per second at 16 threads on R1, R2 and R3 (M0 accepts 10%).
 - **False findings (G2):** zero on every control. On R1 and R3, the first finding is the known
   object (2 of 2). R2 is not counted here: its cause is lock waits, and until M7 measures
-  them its report has no finding, or one at the edge of the thresholds. Every finding on R4 must raise throughput by at least 10% when its object is
+  them its report has no finding, or a few at the edge of the thresholds. Every finding on R4 must raise throughput by at least 10% when its object is
   made immortal, or it counts as a false finding; target zero.
 - **Hardware agreement (M5):** at least 9 of the hardware's top 10 contended objects on each
   reproducer are among Stinter's findings.
@@ -1169,7 +1176,9 @@ time.
   one at the edge of the thresholds. "No reference-count contention found; look at lock
   waits" is the right answer for it until lock waits are measured (M7). → Settled 2026-12-04:
   R2 leaves M1's Test and is M7's lock-wait reproducer. M1.3 sets the thresholds from R1, its
-  per-thread control and the `ftscalingbench` controls.
+  per-thread control and the `ftscalingbench` controls. Since M1.3 the cost test reads the
+  mean drop, and at 16 threads R2's report has none to four findings at the edge, about 1%
+  of the CPU time each (2026-12-05).
 - **WSL2 numbers aren't bare-metal numbers.** Windows' hypervisor schedules WSL2's virtual
   CPUs, so timings are noisier than on bare metal. → Every chart says where it was measured; M5 adds
   bare-metal runs.

@@ -179,7 +179,7 @@ windows and the drop count were built with the tap in M0.3.
   47% then 30% around the 3.15.2 runs, 29% then 4% around the 3.14.10 runs). With the GIL on,
   `run` refuses in the design's words and exits 1. R1 shared is one finding in 12 of 12 runs at
   2, 4, 8 and 16 threads on 3.15.2 (at least 19% of the CPU time at 2 threads, 37 to 38% at 16). The
-  cost test now reads the mean drop, with a bar of 1.5x; a sample longer than 50 µs counts as a
+  cost test now reads the mean drop, with a bar of 2.0x; a sample longer than 50 µs counts as a
   call but not as time, so a preemption can't push a share over 100%. Which `ftscalingbench`
   benchmarks scale depends on the interpreter (3.15.2: all but `deepcopy`; 3.14.10: also not
   `descriptor`, `enum_attr` and the two namedtuple ones), and the rest are findings. 8x, the

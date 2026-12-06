@@ -24,7 +24,7 @@ MIN_THREADS = HOT_THREADS
 MIN_OVERLAP = 0.20
 """The share of its windows in which two or more threads must have been sampled on it."""
 
-MIN_COST_RATIO = 1.5
+MIN_COST_RATIO = 2.0
 """How many times the uncontended cost a drop on it must take, on average."""
 
 MIN_SHARE = 0.01
