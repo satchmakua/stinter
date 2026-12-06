@@ -112,6 +112,33 @@ def execute(kind: str, target: str, *arguments: str, cwd: Path) -> subprocess.Co
     )
 
 
+CONSTANTS = """\
+import sys
+immortal = getattr(sys, "_is_immortal", lambda thing: None)
+def f():
+    return 1.01, (1, 2)
+print([immortal(constant) for constant in f.__code__.co_consts if constant is not None])
+"""
+
+
+def test_a_program_s_constants_are_as_immortal_as_the_interpreter_makes_them(
+    tmp_path: Path,
+) -> None:
+    # On a free-threaded build `compile()` of text keeps constants mortal and the
+    # interpreter's own compile of a script doesn't; on 3.14 the difference made a
+    # program's threads fight over its float literals.
+    script = tmp_path / "constants.py"
+    script.write_text(CONSTANTS)
+    plain = subprocess.run(
+        [sys.executable, str(script)], capture_output=True, text=True, check=True
+    ).stdout.splitlines()[0]
+    assert execute("script", str(script), cwd=tmp_path).stdout.splitlines()[0] == plain
+    code = subprocess.run(
+        [sys.executable, "-c", CONSTANTS], capture_output=True, text=True, check=True
+    ).stdout.splitlines()[0]
+    assert execute("code", CONSTANTS, cwd=tmp_path).stdout.splitlines()[0] == code
+
+
 def test_execute_runs_a_script_as_main_and_keeps_its_globals(tmp_path: Path) -> None:
     (tmp_path / "helper.py").write_text("VALUE = 41\n")
     script = tmp_path / "program.py"
@@ -174,6 +201,13 @@ def test_execute_runs_modules_packages_and_code(tmp_path: Path) -> None:
     assert result.stdout.splitlines()[0] == "module __main__ ['y']"
     result = execute("code", "import sys; print('code', __name__, sys.argv)", "z", cwd=tmp_path)
     assert result.stdout.splitlines()[0] == "code __main__ ['-c', 'z']"
+
+    # A program sees the builtins as the interpreter gives them to ``__main__``: the
+    # module, not its dict. CPython's ftscalingbench decides what to run by that.
+    script = tmp_path / "sees.py"
+    script.write_text("import builtins\nprint(__builtins__ is builtins)\n")
+    result = execute("script", str(script), cwd=tmp_path)
+    assert result.stdout.splitlines()[0] == "True"
 
     result = execute("module", "no_such_module_here", cwd=tmp_path)
     assert "No module named no_such_module_here that can be run." in result.stderr

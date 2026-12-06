@@ -6,6 +6,8 @@ starts and stops the sampler. Running a whole program under the sampler is built
 top of this.
 """
 
+import ast
+import builtins
 import importlib.util
 import io
 import os
@@ -357,6 +359,29 @@ def _exit_status(stop: SystemExit) -> int:
     return 1
 
 
+def _compile(source: str | bytes, filename: str) -> CodeType:
+    """Compile a program the way the interpreter compiles one it was given to run.
+
+    Through a syntax tree, not from the text: on a free-threaded build ``compile()``
+    keeps a code object's constants mortal when it is handed text, which the
+    interpreter's own compile of a script doesn't. Mortal, every thread that loads a
+    constant writes its count, and on 3.14 that alone made CPython's ``mult_constant``
+    benchmark six times slower at 16 threads instead of seven times faster. From a
+    tree, the constants are made immortal as they are for ``python script.py``. A
+    program that doesn't parse raises `SyntaxError`, as it would for the interpreter.
+
+    Args:
+        source: The program's text, as bytes when read from a file so that its
+            encoding declaration applies.
+        filename: The name tracebacks give it.
+
+    Returns:
+        The program's code.
+    """
+    tree = ast.parse(source, filename, "exec")
+    return compile(tree, filename, "exec", dont_inherit=True)
+
+
 def _prepare(program: Program, main: ModuleType) -> CodeType | None:
     """Compile a program and set up ``__main__``, ``sys.argv`` and ``sys.path`` for it.
 
@@ -371,7 +396,7 @@ def _prepare(program: Program, main: ModuleType) -> CodeType | None:
     if program.kind == "script":
         path = program.target
         with io.open_code(path) as source:
-            code: CodeType = compile(source.read(), path, "exec", dont_inherit=True)
+            code = _compile(source.read(), path)
         main.__file__ = path
         directory = os.path.dirname(os.path.realpath(path))
         # `python -m stinter` put the working directory first; a script run directly
@@ -384,7 +409,7 @@ def _prepare(program: Program, main: ModuleType) -> CodeType | None:
         return code
     if program.kind == "code":
         sys.argv = ["-c", *program.arguments]
-        return compile(program.target, "<string>", "exec", dont_inherit=True)
+        return _compile(program.target, "<string>")
     spec = importlib.util.find_spec(program.target)
     if spec is not None and spec.submodule_search_locations is not None:
         spec = importlib.util.find_spec(f"{program.target}.__main__")
@@ -419,7 +444,9 @@ def execute(program: Program) -> tuple[int, ModuleType]:
         ``__main__`` module.
     """
     main = ModuleType("__main__")
-    main.__dict__["__builtins__"] = __builtins__
+    # The module, as the interpreter gives a program's ``__main__``; an imported module,
+    # this one included, sees the module's dict instead.
+    main.__dict__["__builtins__"] = builtins
     try:
         code = _prepare(program, main)
     except OSError, SyntaxError, ValueError, ImportError:
