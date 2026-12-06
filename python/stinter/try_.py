@@ -18,6 +18,7 @@ from the parts that start processes, so they can be tested with tables.
 """
 
 import argparse
+import ast
 import contextlib
 import io
 import sys
@@ -179,17 +180,54 @@ def locate(target: Target, modules: Mapping[str, ModuleType]) -> object:
     return thing
 
 
+def field_label(field: str) -> str:
+    """Write a field the way it is read from its owner.
+
+    Args:
+        field: An attribute name, or an item such as ``[1]``.
+
+    Returns:
+        ``.name`` for an attribute, the item as it is for an item.
+    """
+    return field if field.startswith("[") else f".{field}"
+
+
+def item(owner: object, field: str) -> object:
+    """Read an item, such as ``[1]`` or ``['name']``, of a list, tuple or dict.
+
+    Only the built-in containers are read, so none of the program's own code runs.
+
+    Args:
+        owner: The container.
+        field: The item, as `resolve.item_of` writes it.
+
+    Returns:
+        The object at that index or key.
+
+    Raises:
+        LookupError: If `owner` isn't a list, tuple or dict, or has no such item.
+    """
+    try:
+        key = ast.literal_eval(field[1:-1])
+    except ValueError, SyntaxError:
+        raise LookupError(field) from None
+    if type(owner) not in (list, tuple, dict):
+        raise LookupError(field)
+    return owner[key]  # type: ignore[index]
+
+
 def choose(
     target: Target,
     also: Sequence[str],
     modules: Mapping[str, ModuleType],
     is_immortal: Callable[[object], bool] = IS_IMMORTAL,
 ) -> list[tuple[str, object]]:
-    """Pick the objects to make immortal: the target, then the named attributes of it.
+    """Pick the objects to make immortal: the target, then the named fields of it.
 
     Args:
         target: The target.
-        also: Attributes of the target whose objects go with it.
+        also: Attributes of the target, or items such as ``[1]`` of a list, tuple or
+            dict, whose objects go with it.
         modules: The loaded modules by name.
         is_immortal: Says whether an object is immortal already.
 
@@ -210,14 +248,14 @@ def choose(
     if is_immortal(thing):
         raise Unreachable(f"{target} is immortal already, so there is nothing to try.")
     chosen = [(target.label, thing)]
-    for attribute in also:
+    for field in also:
         try:
-            held = getattr(thing, attribute)
-        except Exception:  # the attribute is gone or refuses: the target still goes ahead
+            held = item(thing, field) if field.startswith("[") else getattr(thing, field)
+        except Exception:  # the field is gone or refuses: the target still goes ahead
             continue
         seen = any(held is other for _, other in chosen)
         if not (seen or isinstance(held, str) or is_immortal(held)):
-            chosen.append((f"{target.label}.{attribute}", held))
+            chosen.append((f"{target.label}{field_label(field)}", held))
     return chosen
 
 
@@ -337,7 +375,7 @@ def immortal_line(
     if not hot.fields:
         text = f"Immortal: {label}, a finding {profiled}."
     else:
-        fields = [f".{name}" for name in hot.fields]
+        fields = [field_label(name) for name in hot.fields]
         listed = fields[0] if len(fields) == 1 else f"{', '.join(fields[:-1])} and {fields[-1]}"
         text = f"Immortal: {label} and its {listed}, hot with it {profiled}."
     if hot.unreachable:

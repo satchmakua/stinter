@@ -5,7 +5,8 @@ object immortal from Python is never offered: it leaks the object, and it is wha
 `try` experiment uses to measure a fix, nothing more.
 
 This is the part of the catalogue a finding in pure Python code needs: a copy per
-thread, a thread-local handle, and what to do when C code takes the references.
+thread (with items of its own, when the threads fight over a container's items), a
+thread-local handle, and what to do when C code takes the references.
 """
 
 from dataclasses import dataclass
@@ -14,6 +15,14 @@ from stinter.resolve import Resolved
 
 COPY_PER_THREAD = "copy-per-thread"
 """The fix that gives each thread its own object."""
+
+OWN_ITEMS = "own-items"
+"""The fix that gives each thread its own copy of a container, with new items: a plain
+copy would hold the same items, and the items are what the threads fight over."""
+
+# Item types a typed array can hold, by the array's type code. Reading from an array
+# makes a new object each time, owned by the thread that reads.
+_ARRAY_CODES = {"float": "d", "int": "q"}
 
 THREAD_LOCAL_HANDLE = "thread-local-handle"
 """The fix that keeps one object and hands each thread a handle to it."""
@@ -33,7 +42,8 @@ class Advice:
     Attributes:
         why: What is happening, in one sentence.
         fix: The first thing to try.
-        alternative: What to do when the first fix isn't possible.
+        alternative: What to do when the first fix isn't possible, or None when no
+            other fix applies.
         note: A remark on who takes the references, or None when the program's own
             bytecode does.
         ids: The catalogue's names for the fixes offered, in the order they are given.
@@ -42,7 +52,7 @@ class Advice:
 
     why: str
     fix: str
-    alternative: str
+    alternative: str | None
     note: str | None
     ids: tuple[str, ...]
 
@@ -68,6 +78,67 @@ def bytecode_operation(caller: str | None) -> str | None:
     return "" if caller == _EVAL_LOOP else None
 
 
+def name_of(found: Resolved) -> str | None:
+    """Find what the program calls a finding: its global, or the argument it was handed in.
+
+    Args:
+        found: The finding.
+
+    Returns:
+        The name, or None when it has none.
+    """
+    if found.holders:
+        return found.holders[0].name
+    for handed in found.handed:
+        if handed.argument and "[" not in handed.argument:
+            return handed.argument
+    return None
+
+
+def own_items(found: Resolved, name: str | None) -> Advice:
+    """Advise on a container whose items the threads fight over.
+
+    Args:
+        found: The finding: a list, tuple or dict, its items as its fields.
+        name: What the program calls it.
+
+    Returns:
+        A copy per thread with items of its own. A thread-local handle is not offered:
+        the items would still be read, and counted, through it.
+    """
+    kinds = {field.type_name for field in found.fields}
+    code = _ARRAY_CODES.get(next(iter(kinds))) if len(kinds) == 1 else None
+    copied = (
+        ""
+        if name is None
+        else f" ({name}.copy())"
+        if found.type_name == "dict"
+        else f" ({name}[:])"
+    )
+    plain = f"A plain copy{copied} holds the same items."
+    if code is not None and name is not None and found.type_name in ("list", "tuple"):
+        fix = (
+            f"Give each thread its own copy with its own items: array.array({code!r}, {name}) "
+            f"inside the thread function. {plain}"
+        )
+    else:
+        fix = (
+            "Give each thread its own copy with its own items, made inside the thread "
+            f"function. {plain}"
+        )
+    return Advice(
+        why=(
+            "Threads that don't own them take and drop references to this "
+            f"{found.type_name}'s items at the line above, so all {found.threads} "
+            "threads write the same counters."
+        ),
+        fix=fix,
+        alternative=None,
+        note=None,
+        ids=(OWN_ITEMS,),
+    )
+
+
 def advise(found: Resolved) -> Advice:
     """Choose what to say about a finding.
 
@@ -79,6 +150,11 @@ def advise(found: Resolved) -> Advice:
         other than the interpreter's loop takes the references, and the fixes' names.
     """
     threads = found.threads
+    name = name_of(found)
+    if found.fields and all(
+        field.attribute and field.attribute.startswith("[") for field in found.fields
+    ):
+        return own_items(found, name)
     if found.fields:
         why = (
             "Threads that don't own them take and drop references to this object's "
@@ -89,7 +165,6 @@ def advise(found: Resolved) -> Advice:
             "Threads that don't own it take and drop references to this object at the "
             f"line above, so all {threads} threads write the same counter."
         )
-    name = found.holders[0].name if found.holders else "the object"
     caller = found.lines[0].caller if found.lines else None
     note = None
     if caller is not None and bytecode_operation(caller) is None:
@@ -104,7 +179,9 @@ def advise(found: Resolved) -> Advice:
             f"Give each thread its own: create the {found.type_name} inside the thread "
             "function, or pass a fresh one to each thread."
         ),
-        alternative=(f"Keep one, and hand each thread a ft_utils.local.LocalWrapper({name})."),
+        alternative=(
+            f"Keep one, and hand each thread a ft_utils.local.LocalWrapper({name or 'the object'})."
+        ),
         note=note,
         ids=(
             (COPY_PER_THREAD, THREAD_LOCAL_HANDLE, BORROWED_REFERENCE)

@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 
 from stinter import findings, report
+from stinter.handoff import Handed
 from stinter.resolve import Field, Holder, Line, Resolved, Unnamed
 
 FACTS = report.RunFacts(
@@ -303,6 +304,7 @@ def test_held_by(holders: tuple[Holder, ...], text: str) -> None:
             ".cache (app.Service)",
         ),
         (Field(attribute=None, type_name="dict", look="{}", samples=1), "a field (dict {})"),
+        (Field(attribute="[1]", type_name="float", look="0.5", samples=1), "[1] (float 0.5)"),
     ],
 )
 def test_field_text(field: Field, text: str) -> None:
@@ -449,3 +451,48 @@ def test_the_thresholds_sentence_says_what_was_applied() -> None:
     assert report.thresholds_text(loose) == (
         "Thresholds: 1 sample, 2 threads, 20% overlap, 2.5x uncontended cost, 0.5% of CPU time."
     )
+
+
+NEAREST = Handed(
+    file="/work/nearest.py",
+    line=41,
+    argument="query_point",
+    text="threading.Thread(target=worker, args=(points, query_point))",
+)
+
+
+def test_handed_to_says_which_call_handed_it_over() -> None:
+    assert report.handed_to((NEAREST,)) == (
+        "threads at nearest.py:41 as query_point: "
+        "threading.Thread(target=worker, args=(points, query_point))"
+    )
+    bare = replace(NEAREST, argument=None, text=None)
+    assert report.handed_to((bare, NEAREST)) == "threads at nearest.py:41 (and 1 other call)"
+
+
+def test_a_list_fought_over_through_its_items_reads_as_one_finding() -> None:
+    items = tuple(
+        Field(attribute=f"[{index}]", type_name="float", look=look, samples=600)
+        for index, look in enumerate(("0.25", "0.5", "0.75"))
+    )
+    found = replace(
+        PARTIAL,
+        type_name="list",
+        look="[0.25, 0.5, 0.75]",
+        holders=(),
+        fields=items,
+        handed=(NEAREST,),
+    )
+    text = report.finding(found, 1, 1, BASELINE)
+    assert text[1:3] == [
+        "  Object      list  [0.25, 0.5, 0.75]",
+        "  Held by     no module global",
+    ]
+    assert text[3].startswith("  Handed to   threads at nearest.py:41 as query_point: ")
+    assert any(
+        line.startswith("  Also hot    its [0] (float 0.25), [1] (float 0.5), [2] (float 0.75)")
+        for line in text
+    )
+    # A handle wouldn't stop the items being counted, so there is no "Or".
+    assert not any(line.startswith("  Or ") for line in text)
+    assert any("array.array('d', query_point)" in line for line in text)

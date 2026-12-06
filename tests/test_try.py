@@ -124,6 +124,22 @@ def test_choose_takes_the_target_and_the_attributes_worth_taking() -> None:
     assert chosen == [("SHARED", thing), ("SHARED.args", shared_tuple)]
 
 
+def test_choose_takes_items_of_a_list_or_dict() -> None:
+    # Made at run time: a literal would be an immortal constant, and left out.
+    query_point = [float(quarter) / 4 for quarter in (1, 2)]
+    settings = {"scale": float("2.5")}
+    modules = {"__main__": module("__main__", "/work/app.py", Q=query_point, S=settings)}
+    chosen = try_.choose(Target("app", "Q"), ["[0]", "[1]", "[5]", "[x"], modules)
+    assert chosen == [("Q", query_point), ("Q[0]", 0.25), ("Q[1]", 0.5)]
+    assert chosen[1][1] is query_point[0]
+    chosen = try_.choose(Target("app", "S"), ["['scale']"], modules)
+    assert chosen == [("S", settings), ("S['scale']", 2.5)]
+    assert try_.field_label("[0]") == "[0]"
+    assert try_.field_label("args") == ".args"
+    with pytest.raises(LookupError):
+        try_.item(SimpleNamespace(), "[0]")
+
+
 def test_choose_refuses_a_string_and_what_is_immortal_already() -> None:
     modules = {"__main__": module("__main__", "/work/app.py", KEY="key", NOTHING=None)}
     with pytest.raises(Unreachable, match=r"app:KEY is a str\. Strings become immortal through"):

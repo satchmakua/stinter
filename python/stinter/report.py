@@ -23,6 +23,7 @@ from stinter.findings import (
     share,
 )
 from stinter.fixes import advise, bytecode_operation
+from stinter.handoff import Handed
 from stinter.resolve import Field, Holder, Line, Resolved, Unnamed
 
 WIDTH = 88
@@ -146,9 +147,15 @@ def field_text(field: Field) -> str:
         field: The field.
 
     Returns:
-        The attribute and what it holds, such as ``.args (tuple (1,))``.
+        The attribute and what it holds, such as ``.args (tuple (1,))``, or the item,
+        such as ``[1] (float 0.5)``.
     """
-    name = f".{field.attribute}" if field.attribute else "a field"
+    if not field.attribute:
+        name = "a field"
+    elif field.attribute.startswith("["):
+        name = field.attribute
+    else:
+        name = f".{field.attribute}"
     if field.look is None:
         held = field.type_name
     elif field.look.startswith(f"<{field.type_name} ") and field.look.endswith(">"):
@@ -156,6 +163,27 @@ def field_text(field: Field) -> str:
     else:
         held = f"{field.type_name} {field.look}"
     return f"{name} ({held})"
+
+
+def handed_to(handed: tuple[Handed, ...]) -> str:
+    """Say which call handed a finding to its threads (DESIGN.md §6.3).
+
+    Args:
+        handed: The calls, in the order they were made.
+
+    Returns:
+        The first call's file and line, what the object was called there and the call
+        as written, then a count of the others.
+    """
+    first = handed[0]
+    text = f"threads at {PurePath(first.file).name}:{first.line}"
+    if first.argument:
+        text += f" as {first.argument}"
+    if first.text:
+        text += f": {first.text}"
+    if len(handed) > 1:
+        text += f" (and {plural(len(handed) - 1, 'other call')})"
+    return text
 
 
 def line_text(line: Line, total: int) -> str:
@@ -318,12 +346,13 @@ def named(found: Resolved, baseline: Baseline) -> list[str]:
         baseline: What its cost is measured against.
 
     Returns:
-        The Object, Held by, Shared by, Cost, Touched at and Also hot lines.
+        The Object, Held by, Handed to, Shared by, Cost, Touched at and Also hot lines.
     """
     look = f"  {found.look}" if found.look else ""
     lines = [
         f"  Object      {found.type_name}{look}",
         f"  Held by     {held_by(found.holders)}",
+        *(labelled("Handed to", handed_to(found.handed)) if found.handed else []),
         shared_by(found),
         *cost(found, baseline),
         *touched_at(found.lines, found.samples),
@@ -354,7 +383,8 @@ def finding(
     lines.append("")
     lines.extend(labelled("Why", advice.why, column=6))
     lines.extend(labelled("Fix", advice.fix, column=6))
-    lines.extend(labelled("Or", advice.alternative, column=6))
+    if advice.alternative:
+        lines.extend(labelled("Or", advice.alternative, column=6))
     if advice.note:
         lines.extend(labelled("Note", advice.note, column=6))
     if test:

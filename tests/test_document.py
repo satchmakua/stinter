@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from stinter import document, findings, report
+from stinter.handoff import Handed
 from stinter.resolve import Field, Holder, Line, Resolved, Unnamed
 
 FACTS = report.RunFacts(
@@ -68,7 +69,21 @@ PARTIAL = Resolved(
     cycles=2_000_000,
     median_cycles=412,
 )
-CALM = replace(PARTIAL, address=0x2000, holders=(), fields=(), look=None, overlap_windows=0)
+HANDED = Handed(
+    file="/work/nearest.py",
+    line=41,
+    argument="query_point",
+    text="threading.Thread(target=worker, args=(points, query_point))",
+)
+CALM = replace(
+    PARTIAL,
+    address=0x2000,
+    holders=(),
+    fields=(),
+    look=None,
+    overlap_windows=0,
+    handed=(HANDED,),
+)
 BRIEF = Unnamed(
     address=0x3000,
     type_name="dict",
@@ -172,6 +187,7 @@ def test_a_finding_holds_what_the_design_lists() -> None:
             {"module": "settings", "name": "ALSO", "file": None, "line": None},
         ],
         "origin": {"how": "bound", "file": "/work/partial_toy.py", "line": 19},
+        "handed": [],
         "threads": 16,
         "samples": 5000,
         "windows": 100,
@@ -222,13 +238,33 @@ def test_the_rest_have_the_same_keys_and_nothing_to_fix() -> None:
     (calm,) = written["uncontended"]
     brief, gone = written["short_lived"]
     assert set(calm) == set(brief) == set(gone) == keys
-    # No global holds it, so nothing says where it came from; and it is not a finding.
-    assert (calm["holders"], calm["origin"], calm["fixes"], calm["try"]) == ([], None, [], None)
+    # No global holds it, so where it came from is the line that handed it to threads;
+    # and it is not a finding.
+    assert (calm["holders"], calm["fixes"], calm["try"]) == ([], [], None)
+    assert calm["origin"] == {"how": "handed", "file": "/work/nearest.py", "line": 41}
+    assert calm["handed"] == [
+        {
+            "file": "/work/nearest.py",
+            "line": 41,
+            "argument": "query_point",
+            "text": "threading.Thread(target=worker, args=(points, query_point))",
+        }
+    ]
+    assert (brief["origin"], brief["handed"]) == (None, [])
     assert calm["overlap"] == 0.0
     assert (brief["address"], brief["type"], brief["repr"]) == ("0x3000", "dict", None)
     assert (brief["holders"], brief["related"], brief["fixes"], brief["try"]) == ([], [], [], None)
     assert brief["lines"][0]["share"] == 1.0
     assert (gone["type"], gone["lines"]) == (None, [])
+
+
+def test_a_document_from_before_hand_offs_were_recorded_still_reads() -> None:
+    written = saved()
+    for group in ("findings", "uncontended", "short_lived"):
+        for entry in written[group]:
+            del entry["handed"]
+    _, verdict = document.parse(written)
+    assert verdict.uncontended[0].handed == ()
 
 
 def test_without_a_tick_rate_no_cpu_seconds_are_claimed() -> None:

@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from stinter import resolve
+from stinter.handoff import HandOff
 from stinter.interpreter import current, refusal
 
 BENCH = Path(__file__).parent.parent / "bench"
@@ -479,3 +480,31 @@ def test_r2_resolves_what_both_versions_share() -> None:
     assert touched["line"] == line_of(source, "CONTAINER.resolve(Service)")
     assert touched["text"] == "CONTAINER.resolve(Service)"
     assert touched["function"] == "resolve_shared"
+
+
+def test_item_of_names_the_index_or_key_that_holds_an_object() -> None:
+    held = object()
+    assert resolve.item_of([1, held], held) == "[1]"
+    assert resolve.item_of((held,), held) == "[0]"
+    assert resolve.item_of({"name": held}, held) == "['name']"
+    assert resolve.item_of([1, 2], held) is None
+    assert resolve.item_of(Plain(held), held) is None
+
+
+def test_a_container_a_global_holds_or_a_thread_was_handed_can_be_named() -> None:
+    held = 2.5
+    bound = (held, 1.5)
+    gc.collect()  # the collector stops tracking a tuple of floats
+    passed = [held]
+    passing = [held]
+    module = ModuleType("nearest")
+    module.query_point = bound  # type: ignore[attr-defined]
+    handed = HandOff("thread", "nearest.py", 9, 9, 0, 9, ((id(passed), id(list), (0,)),))
+    allowed = resolve.named_containers({"nearest": module}, [handed])
+    assert id(bound) in allowed
+    assert id(passed) in allowed
+    assert id(passing) not in allowed
+    found = resolve.parents(held, containers=allowed)
+    assert any(parent is bound for parent in found)
+    assert any(parent is passed for parent in found)
+    assert not any(parent is passing for parent in found)

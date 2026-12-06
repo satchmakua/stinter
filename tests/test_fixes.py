@@ -5,6 +5,7 @@ from dataclasses import replace
 import pytest
 
 from stinter import fixes
+from stinter.handoff import Handed
 from stinter.resolve import Field, Holder, Line, Resolved
 
 LINE = Line(
@@ -82,6 +83,7 @@ def test_advice_for_an_object_the_bytecode_drops() -> None:
         "above, so all 8 threads write the same counter."
     )
     assert "create the dict inside the thread function" in advice.fix
+    assert advice.alternative is not None
     assert advice.alternative.endswith("LocalWrapper(the object).")
     # The program's own bytecode dropped the references: nothing to say about C.
     assert advice.note is None
@@ -94,3 +96,68 @@ def test_no_advice_ever_says_to_make_an_object_immortal() -> None:
         advice = fixes.advise(found)
         text = " ".join(filter(None, (advice.why, advice.fix, advice.alternative, advice.note)))
         assert "immortal" not in text.lower()
+
+
+def items(*kinds: str) -> tuple[Field, ...]:
+    return tuple(
+        Field(attribute=f"[{index}]", type_name=kind, look=None, samples=100)
+        for index, kind in enumerate(kinds)
+    )
+
+
+QUERY = replace(
+    PARTIAL,
+    type_name="list",
+    holders=(Holder(module="__main__", name="query_point", file=None, line=None),),
+    fields=items("float", "float", "float"),
+)
+
+
+@pytest.mark.parametrize(
+    ("found", "fix"),
+    [
+        (
+            QUERY,
+            "Give each thread its own copy with its own items: array.array('d', query_point) "
+            "inside the thread function. A plain copy (query_point[:]) holds the same items.",
+        ),
+        (
+            replace(QUERY, type_name="tuple", fields=items("int", "int")),
+            "Give each thread its own copy with its own items: array.array('q', query_point) "
+            "inside the thread function. A plain copy (query_point[:]) holds the same items.",
+        ),
+        (
+            replace(QUERY, fields=items("float", "str")),
+            "Give each thread its own copy with its own items, made inside the thread "
+            "function. A plain copy (query_point[:]) holds the same items.",
+        ),
+        (
+            replace(QUERY, type_name="dict", holders=(), fields=items("float")),
+            "Give each thread its own copy with its own items, made inside the thread "
+            "function. A plain copy holds the same items.",
+        ),
+        (
+            replace(QUERY, type_name="dict", fields=items("float")),
+            "Give each thread its own copy with its own items, made inside the thread "
+            "function. A plain copy (query_point.copy()) holds the same items.",
+        ),
+    ],
+)
+def test_a_container_fought_over_through_its_items_needs_items_of_its_own(
+    found: Resolved, fix: str
+) -> None:
+    advice = fixes.advise(found)
+    assert advice.fix == fix
+    assert advice.why == (
+        f"Threads that don't own them take and drop references to this {found.type_name}'s "
+        "items at the line above, so all 16 threads write the same counters."
+    )
+    assert (advice.alternative, advice.note, advice.ids) == (None, None, ("own-items",))
+
+
+def test_an_object_handed_to_threads_is_called_by_its_argument() -> None:
+    handed = Handed(file="/work/nearest.py", line=41, argument="query_point[1]", text=None)
+    whole = replace(handed, argument="query_point")
+    assert fixes.name_of(replace(QUERY, holders=(), handed=(handed, whole))) == "query_point"
+    assert fixes.name_of(replace(QUERY, holders=(), handed=(handed,))) is None
+    assert fixes.name_of(QUERY) == "query_point"

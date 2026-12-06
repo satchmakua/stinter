@@ -31,6 +31,7 @@ from types import (
 from typing import TYPE_CHECKING
 
 from stinter import _boot
+from stinter.handoff import ITEMS, Handed, HandOff, handed, handed_ids
 
 if TYPE_CHECKING:
     from stinter._tap import ObjectRow, Snapshot
@@ -59,8 +60,12 @@ offset in its bytecode, the C return address, the sampled calls, and the threads
 _ADDRESS = re.compile(r" at 0x[0-9a-fA-F]+")
 
 # Containers, frames and namespaces refer to nearly everything; they are never named as
-# the object a group of samples is about. Holders reached through them come with M2.
+# the object a group of samples is about, except a list, tuple or dict that a module
+# global holds or that was handed to a thread (`parents`).
 _NOT_PARENTS = (dict, list, tuple, set, frozenset, FrameType, ModuleType, CellType, type)
+
+# The containers that can be named for their items.
+_CONTAINERS = (list, tuple, dict)
 
 # Types whose objects refer to nothing, so `live` doesn't walk into them.
 _LEAVES = frozenset({str, bytes, int, float, complex, bool, type(None)})
@@ -118,8 +123,8 @@ class Field:
     """A sampled object that the named object refers to.
 
     Attributes:
-        attribute: The attribute of the named object that holds it, or None when it
-            is reached some other way.
+        attribute: The attribute of the named object that holds it, or its item for a
+            container, such as ``[1]``, or None when it is reached some other way.
         type_name: Its type, such as ``tuple``.
         look: A short ``repr``, or None when looks are off.
         samples: Sampled calls on it.
@@ -149,6 +154,7 @@ class Resolved:
         overlap_windows: Of those, the windows with two or more threads on it.
         cycles: The sum of the sampled calls' time stamp ticks.
         median_cycles: The median ticks of one sampled call.
+        handed: The calls that handed it to threads (DESIGN.md §6.3).
     """
 
     address: int
@@ -163,6 +169,7 @@ class Resolved:
     overlap_windows: int
     cycles: int
     median_cycles: int
+    handed: tuple[Handed, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,23 +365,105 @@ def attribute_of(owner: object, thing: object) -> str | None:
     return None
 
 
-def parents(thing: object, ignore: Iterable[int] = ()) -> list[object]:
+def item_of(owner: object, thing: object) -> str | None:
+    """Find which item of a list, tuple or dict another object is.
+
+    Args:
+        owner: The container.
+        thing: The object it holds.
+
+    Returns:
+        Such as ``[1]`` or ``['name']``, or None when `owner` isn't a list, tuple or
+        dict, or doesn't hold `thing`.
+    """
+    if isinstance(owner, list | tuple) and type(owner) in (list, tuple):
+        for index, item in enumerate(list(owner)):
+            if item is thing:
+                return f"[{index}]"
+    elif isinstance(owner, dict) and type(owner) is dict:
+        for key, value in list(owner.items()):
+            if value is thing:
+                return f"[{key!r}]"
+    return None
+
+
+def named_containers(
+    modules: Mapping[str, ModuleType], handoffs: Iterable[HandOff]
+) -> dict[int, object | None]:
+    """List the containers that may be named for their items.
+
+    A list, tuple or dict usually refers to things in passing; one bound to a module
+    global, or handed to a thread whole, is one the program shares on purpose.
+
+    Args:
+        modules: The modules whose globals count.
+        handoffs: What the program handed to its threads.
+
+    Returns:
+        By ``id()``, each list, tuple or dict a module global holds, and each object
+        handed to a thread as a whole argument; a global's container with the
+        container itself, a handed one with None, since only its id was kept.
+    """
+    found: dict[int, object | None] = dict.fromkeys(handed_ids(handoffs))
+    for module in modules.values():
+        names = getattr(module, "__dict__", None)
+        if isinstance(names, dict):
+            found.update(
+                (id(value), value) for value in list(names.values()) if type(value) in _CONTAINERS
+            )
+    return found
+
+
+def _holds(container: object, thing: object) -> bool:
+    """Say whether a small list, tuple or dict holds an object as one of its items.
+
+    Args:
+        container: The container.
+        thing: The object.
+
+    Returns:
+        True when `thing` is among its items (a dict's values), looked at only when it
+        has no more than `handoff.ITEMS` of them.
+    """
+    if not isinstance(container, list | tuple | dict) or len(container) > ITEMS:
+        return False
+    values = list(container.values()) if isinstance(container, dict) else list(container)
+    return any(value is thing for value in values)
+
+
+def parents(
+    thing: object, ignore: Iterable[int] = (), containers: Mapping[int, object | None] = {}
+) -> list[object]:
     """Find the objects that refer to an object and could be named in its place.
 
     Args:
         thing: The object.
         ignore: The ``id()`` of objects to leave out.
+        containers: The lists, tuples and dicts that may be named anyway, by ``id()``:
+            `named_containers`. Those given as objects are looked into directly, since
+            the garbage collector stops tracking a tuple of numbers and can't find it.
 
     Returns:
-        The objects that refer to `thing`, without containers, frames, modules,
-        classes and cells.
+        The objects that refer to `thing`, without containers (other than those in
+        `containers`), frames, modules, classes and cells.
     """
     skip = set(ignore)
-    return [
+    found = [
         referrer
         for referrer in gc.get_referrers(thing)
-        if not isinstance(referrer, _NOT_PARENTS) and id(referrer) not in skip
+        if id(referrer) not in skip
+        and (
+            not isinstance(referrer, _NOT_PARENTS)
+            or (type(referrer) in _CONTAINERS and id(referrer) in containers)
+        )
     ]
+    seen = {id(each) for each in found} | skip
+    found.extend(
+        container
+        for address, container in containers.items()
+        if container is not None and address not in seen and _holds(container, thing)
+    )
+    return found
 
 
 def group(
@@ -635,6 +724,7 @@ def resolve(
     looks: bool = True,
     name_function: Callable[[int], str | None] = _boot.function_at,
     modules: Mapping[str, ModuleType] | None = None,
+    handoffs: Sequence[HandOff] = (),
 ) -> Resolution:
     """Name what a snapshot's addresses were.
 
@@ -648,6 +738,7 @@ def resolve(
         looks: Whether to include a short ``repr`` of each object.
         name_function: Names the C function a return address is in.
         modules: The modules to search for holders; ``sys.modules`` when None.
+        handoffs: What the program handed to its threads.
 
     Returns:
         The named objects and the addresses left unnamed.
@@ -682,8 +773,9 @@ def resolve(
     lines = {address: touched(row["sites"], codes, name_function) for address, row in rows.items()}
     owners: dict[int, object] = {address: named[address] for address in rows}
     referrers: dict[int, list[int]] = {}
+    containers = named_containers(modules, handoffs)
     for address in rows:
-        found = parents(named[address])
+        found = parents(named[address], containers=containers)
         referrers[address] = [id(owner) for owner in found]
         owners.update((id(owner), owner) for owner in found)
     groups = group(referrers, {address: _line_keys(found) for address, found in lines.items()})
@@ -712,7 +804,8 @@ def resolve(
                     sorted(
                         (
                             Field(
-                                attribute=attribute_of(thing, named[child]),
+                                attribute=attribute_of(thing, named[child])
+                                or item_of(thing, named[child]),
                                 type_name=type_name(type(named[child])),
                                 look=describe(named[child]),
                                 samples=rows[child]["samples"],
@@ -731,6 +824,7 @@ def resolve(
                 overlap_windows=lead["overlap_windows"],
                 cycles=sum(row["cycles"] for row in counted),
                 median_cycles=lead["median_cycles"],
+                handed=handed(thing, handoffs),
             )
         )
     objects.sort(key=lambda entry: (-entry.samples, entry.address))
@@ -738,7 +832,9 @@ def resolve(
     return Resolution(objects=tuple(objects), unnamed=tuple(unnamed))
 
 
-def finish(main: ModuleType | None = None, *, looks: bool = True) -> tuple[Snapshot, Resolution]:
+def finish(
+    main: ModuleType | None = None, *, looks: bool = True, handoffs: Sequence[HandOff] = ()
+) -> tuple[Snapshot, Resolution]:
     """Name what the tap saw, once the program has ended and the tap has stopped.
 
     The order matters: the census of live objects comes first, before the pinned
@@ -750,6 +846,7 @@ def finish(main: ModuleType | None = None, *, looks: bool = True) -> tuple[Snaps
         main: The program's own ``__main__`` module, when it ran inside this
             interpreter; it is searched like the modules in ``sys.modules``.
         looks: Whether to include a short ``repr`` of each object.
+        handoffs: What the program handed to its threads.
 
     Returns:
         The tap's snapshot, and what its addresses turned out to be.
@@ -767,4 +864,4 @@ def finish(main: ModuleType | None = None, *, looks: bool = True) -> tuple[Snaps
     )
     named = {**live(hot, alive, modules), **pinned}
     del alive
-    return snapshot, resolve(snapshot, named, looks=looks, modules=modules)
+    return snapshot, resolve(snapshot, named, looks=looks, modules=modules, handoffs=handoffs)

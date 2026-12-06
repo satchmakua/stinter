@@ -9,10 +9,14 @@ and a control that shares nothing.
 | `r1_partial.py` | `perthread` | Nothing: each thread builds its own partial over its own copy of the function |
 | `r2_modern_di.py` | `shared` | One modern-di container and its cached `Service` ([modern-di issue 435](https://github.com/modern-python/modern-di/issues/435)) |
 | `r2_modern_di.py` | `isolated` | Nothing: each thread builds its own type, provider and container |
+| `r3_nearest.py` | `shared` | The module-level `points` and `query_point`, handed to every thread ([forum thread](https://discuss.python.org/t/slower-performance-with-disable-gil-on-threaded-nearest-neighbor-benchmark-10m-points/95365)) |
+| `r3_nearest.py` | `own-query` | `points` only: each thread reads its own `array.array("d", query_point)` |
+| `r3_nearest.py` | `own-all` | Nothing that costs: each thread also slices the points it searches for itself |
 | `local_compute.py` | `local` | Nothing: each thread folds its own list of floats into a sum |
 | `vendor/ftscalingbench.py` | those that scale | Nothing that costs: CPython's scaling benchmarks that scale 6x or more at 16 threads on the interpreter at hand |
 
-Every program but `vendor/ftscalingbench.py` takes the same arguments and prints one line:
+Every program but `r3_nearest.py` and `vendor/ftscalingbench.py` takes the same arguments
+and prints one line:
 
 ```bash
 uv run python bench/r1_partial.py shared 2 8
@@ -25,6 +29,13 @@ calls/s=5.05M  r1_partial shared, 8 threads, 2 s, CPython 3.15.2, GIL off
 The arguments are the mode, the seconds each thread runs for, and the thread count. Every
 thread warms up for 0.2 seconds first, then all of them start the measured run together.
 The rate is calls per second, all threads added up.
+
+`r3_nearest.py` does a set amount of work, a search over ten million points (`--points`
+changes it), so it takes the mode and the thread count only: `python bench/r3_nearest.py
+shared 8`. It prints the same `calls/s=` line, a call being one distance check, and only the
+search is timed, not building the points. Its threads fight over `query_point`'s three floats,
+which Stinter names, and wait for the lock of `points`, which it doesn't yet: reading an item
+of a list only the main thread has touched falls back to the list's lock (DESIGN.md §9).
 
 `vendor/ftscalingbench.py` is CPython's scaling benchmark, copied as published
 ([vendor/README.md](vendor/README.md)), and takes its own: `-t` for the thread count and the

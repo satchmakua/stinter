@@ -463,3 +463,22 @@ def test_the_report_is_saved_where_it_was_asked_wherever_the_program_goes(tmp_pa
     assert (result.returncode, result.stderr) == (0, "")
     assert json.loads((tmp_path / "kept.json").read_text())["format"] == "stinter.report/1"
     assert not (elsewhere / "kept.json").exists()
+
+
+def test_r3_names_the_query_point_and_the_line_that_hands_it_over() -> None:
+    source = BENCH / "r3_nearest.py"
+    result = stinter_run(
+        "--all", "--", sys.executable, str(source), "shared", "8", "--points", "1000000"
+    )
+    assert result.returncode == 0, result.stderr
+    text = result.stdout
+    # Its three floats are what the threads fight over; with --all the list is shown
+    # whether or not this machine's cores make them pass the cost thresholds.
+    assert re.search(r"^  Object      list  \[0\.\d+, 0\.\d+, 0\.\d+", text, re.MULTILINE)
+    bound = line_of(source, "query_point = [draw(), draw(), draw()]")
+    assert f"  Held by     the global query_point in r3_nearest.py, set at line {bound}" in text
+    handed = line_of(source, "t = threading.Thread(")
+    assert (
+        f"  Handed to   threads at r3_nearest.py:{handed} as query_point: threading.Thread(" in text
+    )
+    assert re.search(r"its \[0\] \(float 0\.\d+\), \[1\] \(float 0\.\d+\), \[2\]", paragraph(text))

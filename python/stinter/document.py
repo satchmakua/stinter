@@ -21,6 +21,7 @@ from pathlib import Path
 from stinter import findings, report
 from stinter.findings import Baseline, Sampled, Thresholds, Verdict
 from stinter.fixes import advise
+from stinter.handoff import Handed
 from stinter.report import RunFacts
 from stinter.resolve import Field, Holder, Line, Resolved, Unnamed
 
@@ -32,6 +33,10 @@ FORMAT = FAMILY + "1"
 
 BOUND = "bound"
 """An origin's ``how`` when it is the line that binds the global holding the object."""
+
+HANDED = "handed"
+"""An origin's ``how`` when it is the line that handed the object to threads, for an
+object no module global holds (DESIGN.md §6.3)."""
 
 
 class NotAReport(ValueError):
@@ -102,6 +107,8 @@ def _named(
     origin = None
     if first is not None and first.file is not None and first.line is not None:
         origin = {"how": BOUND, "file": first.file, "line": first.line}
+    elif found.handed:
+        origin = {"how": HANDED, "file": found.handed[0].file, "line": found.handed[0].line}
     return {
         "address": hex(found.address),
         "type": found.type_name,
@@ -111,6 +118,10 @@ def _named(
             for holder in found.holders
         ],
         "origin": origin,
+        "handed": [
+            {"file": each.file, "line": each.line, "argument": each.argument, "text": each.text}
+            for each in found.handed
+        ],
         **_measured(found, baseline),
         "lines": [_line(line, found.samples) for line in found.lines],
         "related": [
@@ -144,6 +155,7 @@ def _unnamed(entry: Unnamed, baseline: Baseline) -> dict[str, object]:
         "repr": None,
         "holders": [],
         "origin": None,
+        "handed": [],
         **_measured(entry, baseline),
         "lines": [_line(line, entry.samples) for line in entry.lines],
         "related": [],
@@ -511,6 +523,15 @@ def _resolved(part: _Part) -> Resolved:
         overlap_windows=part.whole("overlap_windows"),
         cycles=part.whole("cycles"),
         median_cycles=part.whole("median_cycles"),
+        handed=tuple(
+            Handed(
+                file=each.text("file"),
+                line=each.whole("line"),
+                argument=each.text_or_none("argument"),
+                text=each.text_or_none("text"),
+            )
+            for each in (part.parts("handed") if part.has("handed") else [])
+        ),
     )
 
 

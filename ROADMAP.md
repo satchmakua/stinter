@@ -212,10 +212,35 @@ windows and the drop count were built with the tap in M0.3.
 
 - [ ] **M2 — Names and origins.** Holders through module globals and attributes, binding lines
   from `co_positions()`, thread hand-offs, `--origins`, related-object grouping, the fix
-  catalogue (DESIGN.md §4.4, §6.3, §6.4).
-  **Test:** on R3 (nearest neighbour over 10 million points) the report names `points` and
-  `query_point` with the line that hands them to threads. **Number:** the suggested fix, applied,
-  scales R3 to at least 4x at 8 threads.
+  catalogue (DESIGN.md §4.4, §6.3, §6.4). Split in four, done in order:
+
+- [ ] **M2.1 — Hand-offs and R3.** `bench/r3_nearest.py`; the calls that hand objects to threads
+  recorded while the program runs (DESIGN.md §6.3); a list, tuple or dict named for its items
+  when a global holds it or a thread was handed it; "Handed to" in the report and `handed` in
+  the saved one; the fix for a container fought over through its items; `try` reaching items.
+  **Test:** on R3 (nearest neighbour over 10 million points) the report names `query_point`,
+  its three floats as its items, the line that binds it and the line that hands it to threads.
+  `points` is a lock wait, not a reference count: it is M7's, like R2 (DESIGN.md §9).
+  **Number:** the suggested fix, applied with the slice per thread that `points` needs, scales
+  R3 to at least 4x at 8 threads.
+
+- [ ] **M2.2 — Holders through attributes.** A finding held by a class attribute, or by the
+  attribute of another hot object, names it ("the class attribute `Config.CACHE`",
+  "`SHARED.args`") with the line that binds it.
+  **Test:** a program whose threads share a class attribute's object, and one whose threads
+  share an object through another's attribute, each get the holder named with its line.
+
+- [ ] **M2.3 — `--origins`.** A second run with `tracemalloc` on from startup, matched to the
+  first run's findings by type and holder, for the line each object was created at
+  (DESIGN.md §4.4).
+  **Test:** a program whose hot object is built in a function and kept in a module-level dict
+  gets "created at" with that function's line, and the first run's numbers are untouched.
+
+- [ ] **M2.4 — The rest of the fix catalogue.** `sys.intern()` for strings built at run time, the
+  C-extension rows (immortal at creation, deferred reference counting), and functions,
+  classes, modules and code objects (DESIGN.md §6.4).
+  **Test:** each row's situation as a table test, offered where it applies and nowhere else;
+  no advice ever says to make an object immortal from Python.
 
 - [ ] **M3 — The benchmark and the hunt.** R4 over all of `ftscalingbench`; the pydantic-core,
   msgspec and Jinja2 benchmarks; curves as SVG; a results page in the repository; issues or pull

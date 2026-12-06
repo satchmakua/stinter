@@ -15,7 +15,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
-from stinter import __version__, _boot, document, findings, report, resolve
+from stinter import __version__, _boot, document, findings, handoff, report, resolve
 from stinter.interpreter import GIL_REFUSAL, current, refusal
 
 
@@ -133,14 +133,20 @@ def run(arguments: argparse.Namespace) -> int:
         )
 
     started = datetime.now(UTC).isoformat(timespec="seconds")
+    recorder = handoff.Recorder()
+    if profiling:
+        recorder.start()
     began = time.perf_counter()
-    status, main = _boot.execute(program)
+    try:
+        status, main = _boot.execute(program)
+    finally:
+        handoffs = recorder.stop()
     seconds = time.perf_counter() - began
     if not profiling:
         return status
 
     _boot.stop()
-    snapshot, resolution = resolve.finish(main, looks=not arguments.no_repr)
+    snapshot, resolution = resolve.finish(main, looks=not arguments.no_repr, handoffs=handoffs)
     verdict = findings.judge(
         resolution.objects,
         resolution.unnamed,

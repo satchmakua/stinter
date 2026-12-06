@@ -574,6 +574,12 @@ that reference alone made R2 run two thirds faster (section 9).
    - **Who holds it**: the module globals that refer to it (every module in `sys.modules`,
      checked with `is`), then class attributes, then, one level up, the attribute of another hot
      object (`SHARED.args`). That gives "bound to the global `SHARED` in `partial_toy.py`".
+     A list, tuple or dict is named for its items when a module global holds it or it was
+     handed to a thread whole (6.3): R3's threads fight over the three floats in
+     `query_point`, and the finding is the list, with the floats as its items (`[0]`, `[1]`,
+     `[2]`). Any other container is passed by, since containers refer to nearly everything.
+     The garbage collector stops tracking a tuple that holds only numbers, so a global's
+     container is looked into directly rather than found through the collector.
    - **Where it was created or bound**, cheapest first: for functions, classes and code objects,
      their own definition line; for an object held by a module global, the line in that module's
      code that stores the name (found by scanning the module's code objects for a
@@ -868,7 +874,9 @@ within `/1`.
   could fill them in.
 - An address is a string in hexadecimal, because it is wider than the 53 bits a JSON number
   keeps whole in most readers.
-- `origin` is the line that binds the global holding the object, until M2 records more.
+- `origin` is the line that binds the global holding the object, or, for an object no global
+  holds, the line that handed it to threads (`"how": "handed"`). `handed` lists every such
+  line, with what the argument was called and the call as written.
 - `stinter report FILE` writes the text from the file's values and judges nothing again, so
   it prints what the run printed, and a finding stays one under whatever thresholds a later
   version applies. The figures that can be worked out from the rest (overlap, cost ratio,
@@ -877,12 +885,24 @@ within `/1`.
 
 ### 6.3 Thread hand-offs
 
-`_boot` wraps `threading.Thread.start` and `concurrent.futures.Executor.submit` (and so
-`ThreadPoolExecutor.map`). Each call records the `id()` of every argument, and of the items of
-any list, tuple or dict argument one level deep, against the caller's file and line. Wrapping
-is in Python, at thread start only: rare, cheap, and off the hot path. In the report it becomes
-"Handed to threads at nn.py:41 (`threading.Thread(target=find_closest_worker, args=(points, …))`)",
-which is the "line that shares it" for objects passed in rather than held in a global.
+While `stinter run` runs the program, `handoff.Recorder` wraps `threading.Thread.__init__`
+and `ThreadPoolExecutor.submit` (and so `map`, which calls it). `__init__` rather than
+`start`, because the constructor is the line where the arguments are written. Each call
+records its place in the source (file, line and columns) and the `id()` and type of every
+argument, and of the items of any list, tuple or dict argument of at most 64 items, one
+level deep; a bigger container is recorded as itself, since listing ten million points at a
+thread start would cost more than the thread. Only numbers are kept, never a reference, so
+nothing lives longer than it would have. The pool's own worker threads, which `submit`
+starts with the pool's plumbing as their arguments, are not recorded. Wrapping is in Python,
+at thread creation only: rare, cheap, and off the hot path.
+
+At report time an object matches a record when its `id()` and its type's are the ones
+recorded (with the caveat of a match at the end, 4.4), and what it was called is read from
+the call's source with `ast`: "Handed to threads at nn.py:41 as query_point:
+threading.Thread(target=find_closest_worker, args=(points, …))". That is the "line that
+shares it" for objects passed in rather than held in a global. An argument the source
+doesn't spell out (`*args`, a tuple built elsewhere, the iterables of `map`) is given by its
+line alone.
 
 ### 6.4 The fix catalogue
 
@@ -892,6 +912,7 @@ applies; none is offered where it can't work.
 | Situation | Fix offered | Source |
 |---|---|---|
 | A read-only object of any kind, passed to or reached by each thread (lists, dicts, tuples, partials, instances) | **A copy per thread**: create it inside the thread function, slice it (`points[start:end]`), or `copy.copy` it once per thread. | Forum thread: Pitrou and Benjamin's advice, and the per-thread copy that scaled 8.8x in section 4.1 |
+| A list, tuple or dict whose items the threads fight over (the samples are of its items, not of it) | **A copy per thread with items of its own**: for floats or integers, `array.array("d", query_point)` (or `"q"`) inside the thread function, since reading an array makes a new object owned by the reader; otherwise a copy made with new items. A plain copy (`query_point[:]`) holds the same items, and a thread-local handle would still count them, so neither is offered. | R3, measured (7.1) |
 | The object must stay shared, or is mutable shared state | **A thread-local handle**: `ft_utils.local.LocalWrapper(obj)` or `cereggii.ThreadHandle(obj)`, created once per thread. The wrapped object's count changes only when the handle is made or destroyed. | [ft_utils local API](https://facebookincubator.github.io/ft_utils/local_api.html), [cereggii](https://github.com/dpdani/cereggii) |
 | A `str` built at run time and used as a shared key or attribute name | **`sys.intern()`**: in the free-threaded build interned strings are immortal. | [Free-threading howto, 3.14](https://docs.python.org/3.14/howto/free-threading-python.html) |
 | An object created in a C extension (type, capsule, singleton, cache) | **Make it immortal at creation**: `PyUnstable_SetImmortal(obj)` (3.15; the object must be uniquely referenced at the call, so right after creation; on 3.14 through pythoncapi-compat, as NumPy does). | [C API, 3.15](https://docs.python.org/3.15/c-api/object.html), [Quansight](https://labs.quansight.org/blog/scaling-numpy-on-free-threaded-python) |
@@ -1007,7 +1028,7 @@ measures):
 |---|---|---|---|
 | R1 | One shared `functools.partial` called in a loop (CPython [159157](https://github.com/python/cpython/issues/159157)), 3.15 | the partial, its `args`, `keywords`, `func` | a partial per thread over its own copy of `f` |
 | R2 | modern-di resolving one singleton from N threads ([435](https://github.com/modern-python/modern-di/issues/435)), pinned at the release current on 2026-08-30 | none among its reference counts: at its own speed the threads wait on the locks that failed lock-free slot reads fall back to (section 9). It is M7's lock-wait reproducer; until M7 its report has no finding, or a few small ones, 1 to 6% of the CPU time each | resolve once per thread, or a `LocalWrapper` |
-| R3 | Nearest neighbour over 10 million 3-D points ([forum](https://discuss.python.org/t/slower-performance-with-disable-gil-on-threaded-nearest-neighbor-benchmark-10m-points/95365), [code](https://github.com/basileMarchand/benchmark_python3.14_nogil)), time measured with `perf_counter` | `points` and `query_point`, handed to every thread | slices and copies, as Oscar Benjamin suggested |
+| R3 | Nearest neighbour over 10 million 3-D points ([forum](https://discuss.python.org/t/slower-performance-with-disable-gil-on-threaded-nearest-neighbor-benchmark-10m-points/95365), [code](https://github.com/basileMarchand/benchmark_python3.14_nogil)), time measured with `perf_counter`; `bench/r3_nearest.py` is my own version of it, the same search over the same shapes of data | `query_point`'s three floats, read by every thread on every step: a reference-count finding. And `points`, whose items' reads fall back to its lock: a lock wait, M7's like R2's (section 9) | a copy of the query point with floats of its own in each thread (`own-query`), and a slice of the points made by each thread for itself (`own-all`) |
 | R4 | The `ftscalingbench` benchmarks that report "slower" on 3.15.2 at 16 threads | whatever Stinter finds; each finding is checked by the immortal experiment | per finding |
 
 **Controls** (the right answer is no finding, so they test G2): R1 with a partial per thread;
@@ -1082,8 +1103,9 @@ split.
   **Number:** false findings on all controls (target 0) and overhead at 16 threads on R1 to R3.
 - **M2: Names and origins.** Holders through module globals and attributes, binding lines from
   `co_positions()`, thread hand-offs (6.3), `--origins`, related-object grouping, the fix
-  catalogue. **Number:** on R3, the report names `points` and `query_point` with the line that
-  hands them to threads, and the suggested fix, applied, scales R3 to at least 4x at 8 threads.
+  catalogue. **Number:** on R3, the report names `query_point` with the line that hands it to
+  threads, and the suggested fix, applied with the slice per thread that `points` needs (a lock
+  wait, section 9), scales R3 to at least 4x at 8 threads.
 - **M3: The benchmark and the hunt.** R4 over all of `ftscalingbench`, the three libraries'
   benchmarks, curves as SVG, a results page in the repository. Issues or pull requests to each
   library where Stinter finds something. **Number:** findings per library, each with its
@@ -1180,6 +1202,17 @@ time.
   per-thread control and the `ftscalingbench` controls. Since M1.3 the cost test reads the
   mean drop, and at 16 threads R2's report has none to four findings, 1 to 2% of the CPU
   time each (2026-12-05).
+- **R3's `points` is a lock wait, not a reference count.** *Measured* on 2026-12-05 (WSL2,
+  CPython 3.15.2, 4 million points, each variant in its own process, processor load 53 to
+  37%): `perf` puts the shared version's time in `list_item_impl`
+  ([listobject.c](https://github.com/python/cpython/blob/3.15/Objects/listobject.c)), which
+  falls back to `_PyCriticalSection_BeginSlow` and `sched_yield`. Every thread reads items of the one list
+  of points, each item is a list only the main thread has touched, so its shared count field
+  is zero, the lock-free read gives up (as in R2), and the read takes the list's lock, which
+  every thread then waits on. Each thread's own floats for the query point alone take 8
+  threads from 0.6x of one thread to 1.1x; a slice of the points made by each thread alone, to
+  1.6x; both together, 4.6x. The tap sees only the floats. → Settled 2026-12-05: M2's Test
+  asks for `query_point` and the line that hands it over; `points` joins R2 as M7's.
 - **WSL2 numbers aren't bare-metal numbers.** Windows' hypervisor schedules WSL2's virtual
   CPUs, so timings are noisier than on bare metal. → Every chart says where it was measured; M5 adds
   bare-metal runs.
