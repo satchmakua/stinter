@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import (
+    BuiltinFunctionType,
     CellType,
     CodeType,
     FrameType,
@@ -129,6 +130,24 @@ MODULE = "module"
 
 CODE = "code"
 """A finding that is a code object."""
+
+BUILTIN = "built-in function"
+"""A finding that is a function or method CPython made in C (`len`, `str.join` bound)."""
+
+DESCRIPTOR = "descriptor"
+"""A finding with a ``__get__`` (a staticmethod, classmethod, property or a descriptor of
+the program's), on an interpreter that counts references to one a class holds: before
+3.15, which gives every function and descriptor in a class body deferred reference
+counting when the class is made."""
+
+CLASS_VALUE = "class value"
+"""A finding a class attribute holds, on an interpreter that counts a read through the
+class: before 3.15, whose specialiser leaves ``Class.NAME`` a plain ``LOAD_ATTR`` when the
+value has no deferred reference counting."""
+
+DEFERS_CLASS_ATTRIBUTES = (3, 15)
+"""The first version that stops counting reads of a class's functions, descriptors and
+values from Python code."""
 
 MADE_IN_C = "made in C"
 """A finding whose type a compiled extension module defines, not tracked by the garbage
@@ -356,11 +375,17 @@ def stores(code: CodeType, name: str) -> list[int]:
     return lines
 
 
-def role_of(thing: object) -> tuple[str | None, str | None]:
+def role_of(
+    thing: object,
+    holders: Sequence[Holder] = (),
+    version: tuple[int, int] = (sys.version_info.major, sys.version_info.minor),
+) -> tuple[str | None, str | None]:
     """Say what kind of object a finding is, where that changes what fixes it.
 
     Args:
         thing: The object.
+        holders: The names that hold it.
+        version: The interpreter's major and minor version.
 
     Returns:
         Its role, and for an object made in C the extension module that defines its
@@ -374,7 +399,13 @@ def role_of(thing: object) -> tuple[str | None, str | None]:
         return MODULE, None
     if isinstance(thing, CodeType):
         return CODE, None
+    if isinstance(thing, BuiltinFunctionType):
+        return BUILTIN, None
     kind = type(thing)
+    if version < DEFERS_CLASS_ATTRIBUTES and any(
+        holder.kind == CLASS_ATTRIBUTE for holder in holders
+    ):
+        return (DESCRIPTOR if hasattr(kind, "__get__") else CLASS_VALUE), None
     file = getattr(sys.modules.get(kind.__module__), "__file__", None)
     role = made_in(
         file if isinstance(file, str) else None,
@@ -1138,12 +1169,14 @@ def resolve(
         own = [rows[address]] if address in rows else []
         counted = [*own, *members]
         lead = max(counted, key=lambda row: row["samples"])
+        holders = tuple(global_holders(thing, modules) or class_holders(thing, modules))
+        role, extension = role_of(thing, holders)
         objects.append(
             Resolved(
                 address=address,
                 type_name=type_name(type(thing)),
                 look=describe(thing),
-                holders=tuple(global_holders(thing, modules) or class_holders(thing, modules)),
+                holders=holders,
                 fields=tuple(
                     sorted(
                         (
@@ -1170,8 +1203,8 @@ def resolve(
                 median_cycles=lead["median_cycles"],
                 handed=handed(thing, handoffs),
                 created=defined_at(thing),
-                role=role_of(thing)[0],
-                extension=role_of(thing)[1],
+                role=role,
+                extension=extension,
             )
         )
     # One level down: an object nothing names may be the attribute of one that is named,

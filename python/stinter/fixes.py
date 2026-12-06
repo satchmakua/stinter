@@ -5,18 +5,23 @@ object immortal from Python is never offered: it leaks the object, and it is wha
 `try` experiment uses to measure a fix, nothing more.
 
 The rows, first that applies wins: a container fought over through its items gets a
-copy with items of its own; a string, `sys.intern`; a class, function, module or code
-object, whose references Python code doesn't count, a word about the C code that took
-them; an object a compiled extension made, what its author can do when creating it; and
-anything else a copy per thread or a thread-local handle, with a note when C code took
-the references.
+copy with items of its own; before 3.15, a descriptor a class holds gets CPython 3.15, and
+any other value a class holds a read into a local; a string, `sys.intern`; a class,
+function, module or code object, whose references Python code doesn't count, and a
+built-in function, which CPython made in C, a word about the C code that took them; an
+object a compiled extension made, what its author can do when creating it; and anything
+else a copy per thread or a thread-local handle, with a note when C code took the
+references.
 """
 
 from dataclasses import dataclass
 
 from stinter.resolve import (
+    BUILTIN,
     CLASS,
+    CLASS_VALUE,
     CODE,
+    DESCRIPTOR,
     FUNCTION,
     MADE_IN_C,
     MADE_IN_C_COLLECTED,
@@ -53,6 +58,30 @@ DEFERRED_REFCOUNT = "deferred-refcount"
 BORROWED_REFERENCE = "borrowed-reference"
 """The fix for C code that takes and drops a reference on every call: borrow it there,
 or report it to whoever owns that code."""
+
+READ_ONCE = "read-once"
+"""The fix for a value a class holds, read through the class in a loop, before 3.15: read
+it once into a local, which takes no counted reference when used."""
+
+NEWER_PYTHON = "python-3.15"
+"""The fix for a descriptor a class holds, before 3.15: CPython 3.15 gives it deferred
+reference counting when the class is made."""
+
+DESCRIPTORS_DEFERRED = (
+    "https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L4911-L4919"
+)
+"""Where CPython 3.15 gives a class body's functions and descriptors deferred counting."""
+
+CLASS_READS_SPECIALISED = (
+    "https://github.com/python/cpython/blob/v3.15.2/Python/specialize.c#L1212-L1240"
+)
+"""Where CPython 3.15 specialises a read of a value through its class, enum members
+included, and turns on deferred counting for the value."""
+
+CLASS_READS_COUNTED = (
+    "https://github.com/python/cpython/blob/v3.14.10/Python/specialize.c#L1557-L1566"
+)
+"""Where CPython 3.14 declines to specialise that read when the value isn't deferred."""
 
 _BYTECODE_PREFIX = "_TAIL_CALL_"
 _EVAL_LOOP = "_PyEval_EvalFrameDefault"
@@ -201,14 +230,15 @@ def interned(found: Resolved, name: str | None) -> Advice:
 
 
 def counted_by_c(found: Resolved, role: str) -> Advice:
-    """Advise on a class, function, module or code object the threads fight over.
+    """Advise on a class, function, module, code object or built-in function.
 
-    CPython defers reference counting for these, so references from Python frames are
-    not counted (DESIGN.md §6.4); the counted ones came from C code.
+    CPython defers reference counting for the first four, so references from Python
+    frames are not counted (DESIGN.md §6.4); the counted ones came from C code. A built-in
+    function is CPython's own, made in C.
 
     Args:
         found: The finding.
-        role: Which of the four it is.
+        role: Which of the five it is.
 
     Returns:
         A borrowed reference in that C code, or a report to CPython when it is CPython's.
@@ -221,12 +251,19 @@ def counted_by_c(found: Resolved, role: str) -> Advice:
         by = f"C code ({caller})"
     else:
         by = f"the interpreter's {operation or 'loop'}"
-    return Advice(
-        why=(
+    if role == BUILTIN:
+        why = (
+            f"CPython made this function in C, and {by} took counted references to it, "
+            f"from all {found.threads} threads."
+        )
+    else:
+        why = (
             f"CPython already defers reference counting for a {role}, so your Python code "
             f"takes no counted references to it; {by} took these, from all "
             f"{found.threads} threads."
-        ),
+        )
+    return Advice(
+        why=why,
         fix=(
             "If that C code is yours, use a borrowed reference on its hot path. If it is "
             "CPython's, this is worth reporting to CPython with this report."
@@ -235,6 +272,83 @@ def counted_by_c(found: Resolved, role: str) -> Advice:
         note=None,
         ids=(BORROWED_REFERENCE,),
     )
+
+
+def descriptor_in_class(found: Resolved, name: str | None) -> Advice:
+    """Advise on a descriptor a class holds, on an interpreter before 3.15.
+
+    Args:
+        found: The finding.
+        name: What the program calls it.
+
+    Returns:
+        CPython 3.15, which defers counting for a class body's descriptors, with the
+        line that does it; and, where the code allows, reading the attribute once.
+    """
+    return Advice(
+        why=(
+            f"{name or 'This descriptor'} sits in a class, and every lookup that goes "
+            "through it takes and drops a counted reference to it, from all "
+            f"{found.threads} threads: before 3.15, CPython counts references to a "
+            "descriptor in a class body like any other object's."
+        ),
+        fix=(
+            "Run it on CPython 3.15, which gives every function and descriptor in a class "
+            "body deferred reference counting when the class is made, so the lookups "
+            f"write no count ({DESCRIPTORS_DEFERRED})."
+        ),
+        alternative=(
+            "On 3.14, where the code allows it, look the attribute up once, outside the "
+            "loop, and use what it gave."
+        ),
+        note=None,
+        ids=(NEWER_PYTHON, READ_ONCE),
+    )
+
+
+def read_once(found: Resolved, name: str | None) -> Advice:
+    """Advise on a value a class holds, read through the class, before 3.15.
+
+    Args:
+        found: The finding.
+        name: What the program calls it.
+
+    Returns:
+        A read into a local outside the loop, CPython 3.15 as the other way, and the lines
+        of both interpreters that make the difference.
+    """
+    called = name or "the attribute"
+    return Advice(
+        why=(
+            f"Each read of {called} through its class takes and drops a counted reference "
+            f"to it, from all {found.threads} threads: CPython 3.14 leaves the read a plain "
+            "LOAD_ATTR when the value has no deferred reference counting "
+            f"({CLASS_READS_COUNTED})."
+        ),
+        fix=(
+            f"Read it once into a local, outside the loop ({local_name(called)} = {called}), "
+            "and use the local inside: using a local takes no counted reference."
+        ),
+        alternative=(
+            "Run it on CPython 3.15, which specialises the read and defers the value's "
+            f"count ({CLASS_READS_SPECIALISED})."
+        ),
+        note=None,
+        ids=(READ_ONCE, NEWER_PYTHON),
+    )
+
+
+def local_name(name: str) -> str:
+    """Suggest a local variable's name for a value read through a class.
+
+    Args:
+        name: The holder's name, such as ``Color.RED``.
+
+    Returns:
+        Its last part in lower case, such as ``red``; ``value`` when that isn't a name.
+    """
+    last = name.rsplit(".", 1)[-1].lower()
+    return last if last.isidentifier() else "value"
 
 
 def made_in_c(found: Resolved, name: str | None) -> Advice:
@@ -290,10 +404,15 @@ def advise(found: Resolved) -> Advice:
         field.attribute and field.attribute.startswith("[") for field in found.fields
     ):
         return own_items(found, name)
+    # A class's descriptor or value is the class's, whatever else of it is hot.
+    if found.role == DESCRIPTOR:
+        return descriptor_in_class(found, name)
+    if found.role == CLASS_VALUE:
+        return read_once(found, name)
     if not found.fields:
         if found.type_name == "str":
             return interned(found, name)
-        if found.role in (CLASS, FUNCTION, MODULE, CODE):
+        if found.role in (CLASS, FUNCTION, MODULE, CODE, BUILTIN):
             return counted_by_c(found, found.role)
         if found.role in (MADE_IN_C, MADE_IN_C_COLLECTED):
             return made_in_c(found, name)

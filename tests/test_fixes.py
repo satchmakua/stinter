@@ -92,6 +92,7 @@ def test_advice_for_an_object_the_bytecode_drops() -> None:
 
 
 ALONE = replace(PARTIAL, fields=())
+IN_A_CLASS = (Holder("__main__", "Color.RED", "/w/app.py", 3, kind="class attribute"),)
 
 
 def every_kind() -> list[Resolved]:
@@ -103,6 +104,9 @@ def every_kind() -> list[Resolved]:
         replace(ALONE, role="made in C", extension="fastlib._core"),
         replace(ALONE, role="made in C, collected", extension="fastlib._core"),
         replace(PARTIAL, type_name="list", fields=items("float")),
+        replace(ALONE, role="built-in function"),
+        replace(ALONE, type_name="staticmethod", role="descriptor", holders=IN_A_CLASS),
+        replace(ALONE, type_name="app.Color", role="class value", holders=IN_A_CLASS),
     ]
 
 
@@ -132,6 +136,9 @@ def test_each_row_is_offered_in_its_situation_and_nowhere_else() -> None:
         ("immortal-at-creation", "thread-local-handle"),
         ("deferred-refcount", "thread-local-handle"),
         ("own-items",),
+        ("borrowed-reference",),
+        ("python-3.15", "read-once"),
+        ("read-once", "python-3.15"),
     ]
     rows = [row for ids in offered for row in ids]
     for once in ("intern", "immortal-at-creation", "deferred-refcount", "own-items"):
@@ -250,3 +257,47 @@ def test_an_object_handed_to_threads_is_called_by_its_argument() -> None:
     assert fixes.name_of(replace(QUERY, holders=(), handed=(handed, whole))) == "query_point"
     assert fixes.name_of(replace(QUERY, holders=(), handed=(handed,))) is None
     assert fixes.name_of(QUERY) == "query_point"
+
+
+def test_a_descriptor_a_class_holds_is_fixed_by_3_15_before_it() -> None:
+    advice = fixes.advise(every_kind()[-2])
+    assert advice.why.startswith("Color.RED sits in a class, and every lookup that goes")
+    assert advice.fix == (
+        "Run it on CPython 3.15, which gives every function and descriptor in a class body "
+        "deferred reference counting when the class is made, so the lookups write no count "
+        "(https://github.com/python/cpython/blob/v3.15.2/Objects/typeobject.c#L4911-L4919)."
+    )
+
+
+def test_a_value_a_class_holds_is_read_once_into_a_local() -> None:
+    advice = fixes.advise(every_kind()[-1])
+    assert advice.fix == (
+        "Read it once into a local, outside the loop (red = Color.RED), and use the local "
+        "inside: using a local takes no counted reference."
+    )
+    assert "v3.14.10/Python/specialize.c#L1557-L1566" in advice.why
+    assert advice.alternative is not None
+    assert advice.alternative.startswith("Run it on CPython 3.15, which specialises")
+    assert "v3.15.2/Python/specialize.c#L1212-L1240" in advice.alternative
+
+
+def test_a_class_s_descriptor_is_the_class_s_even_with_a_hot_field() -> None:
+    staticmethod_ = replace(PARTIAL, type_name="staticmethod", role="descriptor")
+    assert fixes.advise(staticmethod_).ids == ("python-3.15", "read-once")
+    assert fixes.advise(replace(staticmethod_, role="class value")).ids == (
+        "read-once",
+        "python-3.15",
+    )
+
+
+def test_a_built_in_function_is_cpython_s_own() -> None:
+    advice = fixes.advise(replace(ALONE, role="built-in function"))
+    assert advice.why.startswith("CPython made this function in C, and C code ")
+    assert "defers" not in advice.why
+
+
+@pytest.mark.parametrize(
+    ("name", "local"), [("Color.RED", "red"), ("SHARED", "shared"), ("Box.__new__", "__new__")]
+)
+def test_local_name(name: str, local: str) -> None:
+    assert fixes.local_name(name) == local

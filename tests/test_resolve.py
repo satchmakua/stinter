@@ -1,6 +1,7 @@
 """Turning addresses into names: the pure parts as tables, then the real thing on R1 and R2."""
 
 import dis
+import enum
 import functools
 import gc
 import json
@@ -588,6 +589,38 @@ def test_role_of_says_what_kind_of_object_changes_the_fix(monkeypatch: pytest.Mo
     import decimal
 
     assert resolve.role_of(decimal.Decimal(1)) == (None, None)
+
+
+class Palette(enum.Enum):
+    RED = 1
+
+
+IN_A_CLASS = (resolve.Holder("__main__", "Palette.RED", "/w/app.py", 3, kind="class attribute"),)
+AS_A_GLOBAL = (resolve.Holder("__main__", "SHARED", "/w/app.py", 9),)
+
+
+@pytest.mark.parametrize(
+    ("thing", "holders", "version", "role"),
+    [
+        # Before 3.15 a class's descriptors and values are counted when read through it.
+        (staticmethod(f), IN_A_CLASS, (3, 14), "descriptor"),
+        (Palette.RED, IN_A_CLASS, (3, 14), "class value"),
+        ({}, IN_A_CLASS, (3, 14), "class value"),
+        # 3.15 defers both.
+        (staticmethod(f), IN_A_CLASS, (3, 15), None),
+        (Palette.RED, IN_A_CLASS, (3, 15), None),
+        # A partial has a __get__ on 3.14, but a global holds it, not a class.
+        (functools.partial(f, 1), AS_A_GLOBAL, (3, 14), None),
+        (Palette.RED, (), (3, 14), None),
+        # CPython's own functions, made in C, on any version.
+        (len, IN_A_CLASS, (3, 14), "built-in function"),
+        ("".join, AS_A_GLOBAL, (3, 15), "built-in function"),
+    ],
+)
+def test_a_class_s_descriptors_and_values_have_roles_before_3_15(
+    thing: object, holders: tuple[resolve.Holder, ...], version: tuple[int, int], role: str | None
+) -> None:
+    assert resolve.role_of(thing, holders, version) == (role, None)
 
 
 LIB = Path("/usr/lib/python3.15t/lib-dynload")
