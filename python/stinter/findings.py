@@ -24,8 +24,8 @@ MIN_THREADS = HOT_THREADS
 MIN_OVERLAP = 0.20
 """The share of its windows in which two or more threads must have been sampled on it."""
 
-MIN_COST_RATIO = 2.0
-"""How many times the uncontended cost its median drop must take."""
+MIN_COST_RATIO = 1.5
+"""How many times the uncontended cost a drop on it must take, on average."""
 
 MIN_SHARE = 0.01
 """The share of the threads' CPU time its drops must add up to, at least."""
@@ -39,7 +39,7 @@ class Thresholds:
         min_samples: Sampled calls on it.
         min_threads: Distinct threads sampled on it.
         min_overlap: The share of its windows with two or more threads on it.
-        min_cost_ratio: Its median ticks per drop, over the uncontended median.
+        min_cost_ratio: Its mean ticks per drop, over the uncontended median.
         min_share: The share of the threads' CPU time its drops took, at least.
     """
 
@@ -155,18 +155,36 @@ def overlap(found: Sampled) -> float:
     return found.overlap_windows / found.windows if found.windows else 0.0
 
 
+def mean_ticks(found: Sampled) -> float:
+    """Work out what one sampled drop on an object took, on average.
+
+    The mean, not the median: with two threads on an object most drops still cost what
+    they cost alone, and the contention is in the slow ones (DESIGN.md §4.3). A drop
+    the scheduler interrupted counts only the timing's own ticks, so a preemption
+    can't pass for contention.
+
+    Args:
+        found: The object.
+
+    Returns:
+        Time stamp ticks per sampled drop, the timing included as in the uncontended
+        figure; 0 when it was never sampled.
+    """
+    return found.cycles / found.samples if found.samples else 0.0
+
+
 def cost_ratio(found: Sampled, baseline: Baseline) -> float:
-    """Set an object's median drop against the uncontended one.
+    """Set an object's average drop against the uncontended one.
 
     Args:
         found: The object.
         baseline: The run's calibration.
 
     Returns:
-        How many times the uncontended cost its median drop took; 0 when there is no
-        calibration to compare with.
+        How many times the uncontended cost a drop took on average; 0 when there is
+        no calibration to compare with.
     """
-    return found.median_cycles / baseline.uncontended if baseline.uncontended > 0 else 0.0
+    return mean_ticks(found) / baseline.uncontended if baseline.uncontended > 0 else 0.0
 
 
 def estimated_ticks(found: Sampled, baseline: Baseline) -> float:

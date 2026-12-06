@@ -67,6 +67,7 @@ cache-keys = [
 line-length = 100
 target-version = "py314"
 src = ["python", "tests", "bench"]
+extend-exclude = ["bench/vendor"]  # copied as published, so it stays comparable
 
 [tool.ruff.format]
 exclude = ["*.md"]  # the docs' code samples keep their own alignment
@@ -85,6 +86,7 @@ convention = "google"
 strict = true
 files = ["python", "tests", "bench"]
 mypy_path = "python:bench"
+exclude = ["^bench/vendor/"]
 
 [tool.pydoclint]
 style = "google"
@@ -92,7 +94,7 @@ arg-type-hints-in-docstring = false   # types live in the signature
 check-return-types = false
 check-yield-types = false
 skip-checking-short-docstrings = false  # a docstring that exists must be complete
-exclude = '\.git|\.venv|tests'
+exclude = '\.git|\.venv|tests|bench/vendor'
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

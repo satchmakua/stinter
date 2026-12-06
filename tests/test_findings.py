@@ -41,13 +41,15 @@ BASELINE = findings.Baseline(uncontended=21, timer=16, cpu_ticks=491_520_000, ra
         # Many threads, but never two at once: shared, not fought over.
         (replace(SHARED, overlap_windows=19), False),
         (replace(SHARED, windows=0, overlap_windows=0), False),
-        # Every thread at once, but a drop costs what it costs alone: shared, not
-        # fought over. 41 ticks is under twice the uncontended 21; 42 is not.
-        (replace(SHARED, median_cycles=41), False),
-        (replace(SHARED, median_cycles=42), True),
+        # Every thread at once, but a drop costs about what it costs alone: shared,
+        # not fought over. 31.4 ticks on average is under 1.5 times the uncontended 21;
+        # 31.5 is not. The median doesn't enter into it.
+        (replace(SHARED, cycles=157_000), False),
+        (replace(SHARED, cycles=157_500), True),
+        (replace(SHARED, cycles=157_500, median_cycles=21), True),
         # Fought over, but it adds up to under 1% of the CPU time.
-        (replace(SHARED, cycles=156_000), False),
-        (replace(SHARED, cycles=157_000), True),
+        (replace(SHARED, samples=1000, cycles=92_000), False),
+        (replace(SHARED, samples=1000, cycles=93_000), True),
     ],
 )
 def test_is_finding(found: Resolved, expected: bool) -> None:
@@ -64,7 +66,9 @@ def test_thresholds_can_be_changed() -> None:
 
 
 def test_the_cost_is_a_lower_bound_in_the_runs_own_units() -> None:
-    assert findings.cost_ratio(SHARED, BASELINE) == pytest.approx(412 / 21)
+    # The cost ratio reads the mean drop, 2,000,000 ticks over 5,000 samples.
+    assert findings.mean_ticks(SHARED) == 400
+    assert findings.cost_ratio(SHARED, BASELINE) == pytest.approx(400 / 21)
     # The timer's 16 ticks come off each of the 5,000 samples before scaling by the rate.
     assert findings.estimated_ticks(SHARED, BASELINE) == (2_000_000 - 5000 * 16) * 64
     assert findings.share(SHARED, BASELINE) == pytest.approx(0.25)

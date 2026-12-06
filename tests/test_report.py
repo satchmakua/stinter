@@ -49,7 +49,7 @@ Finding 1 of 1: reference-count contention
   Held by     the global SHARED in partial_toy.py, set at line 19
   Shared by   16 threads, two or more of them at once in 99% of 10 ms windows
   Cost        at least 25% of the threads' CPU time goes to dropping references to it
-              (412 ticks per drop; 21 when uncontended on this machine)
+              (400 ticks per drop on average; 21 when uncontended on this machine)
   Touched at  partial_toy.py:30   fn(2)   16 threads   100% of samples   inside C: partial_vectorcall
   Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines
 
@@ -63,7 +63,7 @@ Finding 1 of 1: reference-count contention
         worth reporting to CPython.
 
 Nothing else passed the thresholds. Samples dropped: 0. Thresholds: 200 samples, 2
-threads, 20% overlap, 2.0x uncontended cost, 1% of CPU time."""
+threads, 20% overlap, 1.5x uncontended cost, 1% of CPU time."""
 
 NOTHING = """\
 Stinter 0.1 · python 3.15.2 free-threaded · 16 threads · 12.4 s · 1 in 64 shared decrements sampled
@@ -71,7 +71,7 @@ Stinter 0.1 · python 3.15.2 free-threaded · 16 threads · 12.4 s · 1 in 64 sh
 No reference-count contention found. If the program still doesn't scale, look at lock
 waits (samply shows time in `_PyMutex_LockTimed` and `_PyCriticalSection_BeginSlow`) and
 at work that isn't parallel. Samples dropped: 0. Thresholds: 200 samples, 2 threads, 20%
-overlap, 2.0x uncontended cost, 1% of CPU time."""
+overlap, 1.5x uncontended cost, 1% of CPU time."""
 
 
 def test_one_finding_reads_as_the_design_has_it() -> None:
@@ -105,7 +105,7 @@ def test_the_closing_counts_what_all_would_list() -> None:
     assert report.closing(verdict, dropped=1234) == (
         "Nothing else passed the thresholds. 1 shared but uncontended object and 1 short-lived\n"
         "object are listed with --all. Samples dropped: 1,234. Thresholds: 200 samples, 2\n"
-        "threads, 20% overlap, 2.0x uncontended cost, 1% of CPU time."
+        "threads, 20% overlap, 1.5x uncontended cost, 1% of CPU time."
     )
     # A report that lists them says so, and doesn't send the reader to an option.
     listed = " ".join(report.closing(verdict, dropped=0, everything=True).split())
@@ -146,7 +146,7 @@ Shared but uncontended 1 of 1
   Held by     the global SHARED in partial_toy.py, set at line 19
   Shared by   16 threads, two or more of them at once in 0% of 10 ms windows
   Cost        at least 25% of the threads' CPU time goes to dropping references to it
-              (412 ticks per drop; 21 when uncontended on this machine)
+              (400 ticks per drop on average; 21 when uncontended on this machine)
   Touched at  partial_toy.py:30   fn(2)   16 threads   100% of samples   inside C: partial_vectorcall
   Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines
   Short of    20% overlap
@@ -155,12 +155,12 @@ Short-lived 1 of 1
   Object      dict, gone before the program ended
   Shared by   4 threads, two or more of them at once in 90% of 10 ms windows
   Cost        at least 4% of the threads' CPU time goes to dropping references to it
-              (400 ticks per drop; 21 when uncontended on this machine)
+              (800 ticks per drop on average; 21 when uncontended on this machine)
   Touched at  server.py:41   fn(2)   4 threads   100% of samples   inside C: partial_vectorcall
 
 Nothing else passed the thresholds. 1 shared but uncontended object and 1 short-lived
 object are listed above. Samples dropped: 0. Thresholds: 200 samples, 2 threads, 20%
-overlap, 2.0x uncontended cost, 1% of CPU time."""
+overlap, 1.5x uncontended cost, 1% of CPU time."""
 
 
 def test_all_lists_the_rest_after_the_findings() -> None:
@@ -182,11 +182,11 @@ def test_all_adds_nothing_when_there_is_nothing_more() -> None:
     ("found", "missed"),
     [
         (CALM, "20% overlap"),
-        (replace(PARTIAL, median_cycles=41), "2.0x uncontended cost"),
-        (replace(PARTIAL, cycles=156_000), "1% of CPU time"),
+        (replace(PARTIAL, cycles=157_000), "1.5x uncontended cost"),
+        (replace(PARTIAL, samples=1000, cycles=92_000), "1% of CPU time"),
         (
-            replace(PARTIAL, overlap_windows=0, median_cycles=21, cycles=100_000),
-            "20% overlap, 2.0x uncontended cost, 1% of CPU time",
+            replace(PARTIAL, overlap_windows=0, cycles=100_000),
+            "20% overlap, 1.5x uncontended cost, 1% of CPU time",
         ),
     ],
 )
@@ -440,7 +440,7 @@ def test_the_cost_lines_carry_the_runs_own_calibration() -> None:
     slow = findings.Baseline(uncontended=1234, timer=16, cpu_ticks=9_000_000_000, rate=64)
     assert report.cost(PARTIAL, slow) == [
         "  Cost        at least 1.3% of the threads' CPU time goes to dropping references to it",
-        "              (412 ticks per drop; 1,234 when uncontended on this machine)",
+        "              (400 ticks per drop on average; 1,234 when uncontended on this machine)",
     ]
 
 

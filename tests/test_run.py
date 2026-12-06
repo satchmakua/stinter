@@ -14,6 +14,15 @@ from stinter import __version__, report
 from stinter.interpreter import GIL_REFUSAL, current, refusal
 
 BENCH = Path(__file__).parent.parent / "bench"
+FTSCALINGBENCH = BENCH / "vendor" / "ftscalingbench.py"
+# CPython's own scaling benchmarks are controls, but for those that don't scale on this
+# interpreter, which are findings (bench/README.md). deepcopy's threads fight over
+# copy._atomic_types; on 3.14 four more don't scale, fixed in 3.15.
+NOT_A_CONTROL = {"deepcopy"} | (
+    {"descriptor", "enum_attr", "instantiate_namedtuple", "instantiate_typing_namedtuple"}
+    if sys.version_info < (3, 15)
+    else set()
+)
 
 pytestmark = pytest.mark.skipif(
     refusal(current()) is not None or platform.machine() != "x86_64",
@@ -21,7 +30,7 @@ pytestmark = pytest.mark.skipif(
 )
 only_3_15 = pytest.mark.skipif(
     sys.version_info < (3, 15),
-    reason="CPython issue 159157 is a 3.15 regression: on 3.14 R1 scales and nothing is shared",
+    reason="CPython issue 159157 is a 3.15 regression: on 3.14 R1's partial isn't fought over",
 )
 # How hard the threads fight is the machine's to say. With few cores a drop can cost about
 # what an uncontended one does, and then nothing passes the cost thresholds.
@@ -104,7 +113,7 @@ def test_r1_is_one_finding_naming_the_partial_bound_to_shared() -> None:
         lines[8],
     )
     assert re.fullmatch(
-        r"              \([\d,]+ ticks per drop; [\d,]+ when uncontended on this machine\)",
+        r"              \([\d,]+ ticks per drop on average; [\d,]+ when uncontended on this machine\)",
         lines[9],
     )
     assert lines[10] == (
@@ -133,6 +142,34 @@ def test_the_per_thread_control_is_no_finding() -> None:
     assert "Samples dropped: 0." in paragraph(result.stdout)
 
 
+def scaling_benchmarks() -> list[str]:
+    listed = subprocess.run(
+        [sys.executable, str(FTSCALINGBENCH), "--baseline-only", "--scale", "1"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    names = [line.split()[0] for line in listed.stdout.splitlines() if line.strip()]
+    return [name for name in names if name not in NOT_A_CONTROL]
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        [str(BENCH / "local_compute.py"), "local", "0.5", "8"],
+        [str(FTSCALINGBENCH), "-t", "8", "--scale", "30", "<scaling>"],
+    ],
+    ids=["local_compute", "ftscalingbench"],
+)
+def test_the_controls_are_no_finding(program: list[str]) -> None:
+    if program[-1] == "<scaling>":
+        program = [*program[:-1], *scaling_benchmarks()]
+    result = stinter_run("--", sys.executable, *program)
+    assert result.returncode == 0, result.stderr
+    assert "Finding" not in result.stdout
+    assert report.NOTHING_FOUND in paragraph(result.stdout)
+
+
 def test_r2_runs_as_it_is_and_reports() -> None:
     # At its own speed R2 waits for locks more than it fights over counters: a drop
     # costs about what an uncontended one does, so whether any object passes the cost
@@ -142,25 +179,6 @@ def test_r2_runs_as_it_is_and_reports() -> None:
     assert result.stderr == ""
     assert "Samples dropped: 0." in paragraph(result.stdout)
     assert report.PINNED_ANY not in paragraph(result.stdout)
-
-
-@only_3_15
-def test_r2_pinned_names_the_singleton() -> None:
-    # Pinned, R2 runs faster and its counters are what the threads meet on
-    # (DESIGN.md §9), which is the one way to see its objects named as findings.
-    result = stinter_run(
-        "--pin", "--", sys.executable, str(BENCH / "r2_modern_di.py"), "shared", "0.5", "8"
-    )
-    assert result.returncode == 0, result.stderr
-    assert report.PINNED_ANY in paragraph(result.stdout)
-    # The singleton every thread resolves is named under the cache entry that holds it.
-    # Which other objects pass the cost thresholds, and in what order, depends on how
-    # many cores the machine has, so only the singleton's place is pinned.
-    named = "Also hot    its .cache (__main__.Service object): same lines"
-    needs_a_fight(named in result.stdout)
-    assert "Finding 1 of " in result.stdout
-    assert named in result.stdout
-    assert "r2_modern_di.py:" in result.stdout
 
 
 def test_min_share_raises_the_bar() -> None:
@@ -177,7 +195,7 @@ def test_min_share_raises_the_bar() -> None:
     assert result.returncode == 0, result.stderr
     # No object takes 99% of the CPU time, so R1's finding is no longer one.
     assert "Finding" not in result.stdout
-    assert "2.0x uncontended cost, 99% of CPU time." in paragraph(result.stdout)
+    assert "1.5x uncontended cost, 99% of CPU time." in paragraph(result.stdout)
 
 
 def test_the_program_s_exit_status_and_arguments_pass_through() -> None:

@@ -65,4 +65,5 @@ jobs:
         run: |
           uv run python -m stinter run -- python bench/r1_partial.py shared 1 8
           uv run python -m stinter run -- python bench/r1_partial.py perthread 1 8
+          uv run python -m stinter run -- python bench/local_compute.py local 1 8
           uv run python -m stinter run -- python bench/r2_modern_di.py shared 1 8

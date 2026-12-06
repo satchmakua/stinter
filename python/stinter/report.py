@@ -18,6 +18,7 @@ from stinter.findings import (
     Thresholds,
     Verdict,
     cost_ratio,
+    mean_ticks,
     overlap,
     share,
 )
@@ -271,8 +272,8 @@ def cost(found: Sampled, baseline: Baseline) -> list[str]:
     return [
         f"  Cost        at least {at_least(share(found, baseline))} of the threads' CPU time "
         "goes to dropping references to it",
-        f"              ({found.median_cycles:,} ticks per drop; {baseline.uncontended:,} when "
-        "uncontended on this machine)",
+        f"              ({round(mean_ticks(found)):,} ticks per drop on average; "
+        f"{baseline.uncontended:,} when uncontended on this machine)",
     ]
 
 

@@ -156,7 +156,7 @@ def test_the_document_is_versioned_and_says_where_it_was_measured() -> None:
         "min_samples": 200,
         "min_threads": 2,
         "min_overlap": 0.2,
-        "min_cost_ratio": 2.0,
+        "min_cost_ratio": 1.5,
         "min_share": 0.005,
     }
 
@@ -179,7 +179,7 @@ def test_a_finding_holds_what_the_design_lists() -> None:
         "overlap": 0.99,
         "cycles": 2_000_000,
         "median_cycles": 412,
-        "cost_ratio": 412 / 21,
+        "cost_ratio": 400 / 21,
         "estimated_ticks": (2_000_000 - 5000 * 16) * 64,
         "cost_share": (2_000_000 - 5000 * 16) * 64 / 491_520_000.5,
         "lines": [

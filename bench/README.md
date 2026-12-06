@@ -9,8 +9,10 @@ and a control that shares nothing.
 | `r1_partial.py` | `perthread` | Nothing: each thread builds its own partial over its own copy of the function |
 | `r2_modern_di.py` | `shared` | One modern-di container and its cached `Service` ([modern-di issue 435](https://github.com/modern-python/modern-di/issues/435)) |
 | `r2_modern_di.py` | `isolated` | Nothing: each thread builds its own type, provider and container |
+| `local_compute.py` | `local` | Nothing: each thread folds its own list of floats into a sum |
+| `vendor/ftscalingbench.py` | those that scale | Nothing that costs: CPython's scaling benchmarks that scale 6x or more at 16 threads on the interpreter at hand |
 
-Every program takes the same arguments and prints one line:
+Every program but `vendor/ftscalingbench.py` takes the same arguments and prints one line:
 
 ```bash
 uv run python bench/r1_partial.py shared 2 8
@@ -23,6 +25,19 @@ calls/s=5.05M  r1_partial shared, 8 threads, 2 s, CPython 3.15.2, GIL off
 The arguments are the mode, the seconds each thread runs for, and the thread count. Every
 thread warms up for 0.2 seconds first, then all of them start the measured run together.
 The rate is calls per second, all threads added up.
+
+`vendor/ftscalingbench.py` is CPython's scaling benchmark, copied as published
+([vendor/README.md](vendor/README.md)), and takes its own: `-t` for the thread count and the
+names of the benchmarks to run. It prints how much faster each ran on that many threads than
+on one. The benchmarks that scale on the interpreter at hand are controls; the rest are
+findings. On 3.15 that is every one but `deepcopy`, which scales 1.9x at 16 threads because its
+threads fight over the frozenset `copy._atomic_types`; Stinter names it. On 3.14, `descriptor`,
+`enum_attr` and the two namedtuple benchmarks don't scale either.
+
+```bash
+uv run python -m stinter run -- python bench/local_compute.py local 2 16
+uv run python -m stinter run -- python bench/vendor/ftscalingbench.py -t 16 object_cfunction generator
+```
 
 To see how a program scales, give it to `stinter curve` with `{threads}` where the thread
 count goes:
