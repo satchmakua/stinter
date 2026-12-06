@@ -419,10 +419,10 @@ one step is the floor of any single timing, and medians come out as multiples of
 
 ```python
 # stinter/findings.py
-MIN_SAMPLES = 200          # enough to trust the medians
+MIN_SAMPLES = 200          # enough to trust the figures
 MIN_THREADS = 2
 MIN_OVERLAP = 0.20         # share of its windows in which 2+ threads sampled it
-MIN_COST_RATIO = 2.0       # its median cycles / the calibrated uncontended median
+MIN_COST_RATIO = 1.5       # its mean cycles per drop / the calibrated uncontended median
 MIN_SHARE = 0.01           # estimated share of the threads' CPU time (below)
 
 def is_finding(o: Sampled, base: Baseline, t: Thresholds = DEFAULT) -> bool:
@@ -431,7 +431,7 @@ def is_finding(o: Sampled, base: Baseline, t: Thresholds = DEFAULT) -> bool:
         o.samples >= t.min_samples
         and o.threads >= t.min_threads
         and overlap(o) >= t.min_overlap                # overlap_windows / windows
-        and cost_ratio(o, base) >= t.min_cost_ratio    # median_cycles / base.uncontended
+        and cost_ratio(o, base) >= t.min_cost_ratio    # cycles / samples / base.uncontended
         and share(o, base) >= t.min_share              # est_ticks / base.cpu_ticks
     )
 ```
@@ -440,20 +440,54 @@ Addresses with no object to name are judged by the same five tests, so "passed t
 means the same thing for an object with a name and one without. A named object that passes the
 first two and not all five is what the closing counts as "shared but uncontended".
 
-**What the cost ratio is set from** (*measured* on 2026-12-04, my Ryzen 9 8940HX under WSL2,
-uncontended 23 ticks). It started at 3.0 and is 2.0. On R1 the median drop costs 839 to 1,416
-ticks at 16 threads and 72 to 144 at 4, where 72 is 3.1 times the uncontended figure: too close
-to 3.0 to hold on a machine with four cores. The counter moves in steps of 24 ticks, so 2.0 is
-one whole step above uncontended, the smallest difference a median can show there. One thing
-it does not settle, for M1.3: at 2 threads R1 runs at a third of its one-thread rate and its
-median drop still costs one step (the mean is 43 to 61 ticks, and the drops take 20% of the
-CPU time), so the median test misses it. R2 as it runs without the pin also has every median
-at one step, with means five to nine times that, but R2 waits for locks and is M7's
-reproducer (section 9): the thresholds don't have to catch it.
+**What the thresholds are set from** (*measured* on 2026-12-05, my Ryzen 9 8940HX under WSL2,
+CPython 3.15.2, uncontended 23 or 24 ticks, Windows processor load 2 to 47%). The controls set
+the floor and R1 sets the ceiling:
+
+| Program, 16 threads unless stated | Objects sampled 200 times from 2 threads | Findings |
+|---|---|---|
+| R1 with a partial per thread | none | none, in 3 of 3 runs |
+| `bench/local_compute.py`, arithmetic over each thread's own list | none | none, in 3 of 3 runs |
+| The 26 `ftscalingbench` benchmarks that scale on 3.15.2 (6.2x to 8.4x; all but `deepcopy`) | none | none, in 3 of 3 runs |
+| R1 shared, 2 threads | 3, every median drop at 1.0x, means 1.97x to 2.28x | 1, at least 19 to 23% of the CPU time |
+| R1 shared, 4, 8 and 16 threads | 3, means 4x to 77x | 1, at least 26 to 38% |
+
+Nothing in the controls is shared enough to judge, so the thresholds that separate the two
+are the sample count and the thread count; overlap, cost and share stand guard over programs
+that share an object without fighting over it. Two of them changed:
+
+- **The cost test reads the mean drop, not the median.** At 2 threads R1 runs at a third of
+  its one-thread rate, and still most of its drops cost what they cost alone: the contention
+  is in the slow ones, so every median sits at one step of the counter. The mean, 45 to 61
+  ticks against 23 (1.9x to 2.6x over 2026-12-04 and 05), sees it.
+- **The bar is 1.5x, not 2.0x.** R1's lowest mean at 2 threads is 1.87x, too close to 2.0;
+  an uncontended drop averages 1.0x by definition. 1.5x keeps the margin on both sides. An
+  object can average 4x to 5x its uncontended cost when a few of its drops meet another
+  thread (`ftscalingbench`'s `deepcopy` helpers do) and still be a small fraction of the
+  time; the share test is what keeps those out: they took 0.1 to 0.2%.
+
+The sample, thread, overlap and share thresholds stay at 200, 2, 20% and 1%: no control came
+near them, and R1 passes each by a wide margin at every thread count. R2 at its own speed has
+means five to nine times its medians and may give one finding at the edge; it waits for locks
+and is M7's reproducer (section 9), so it is not a control. `deepcopy` is not one either: it
+scales 1.9x, and Stinter names why, the frozenset `copy._atomic_types` that every call checks
+(at least 19% of the CPU time). That is R4's business (section 7.1).
 
 The per-thread copies from section 4.1 fail the second and third tests: one thread each, no
-overlap. These thresholds are starting values; M1 sets them from the benchmark and they are
-written into the report so a reader can see what was applied.
+overlap. The thresholds are written into every report, so a reader can see what was applied,
+and M3's benchmark tests them again on programs nobody wrote for Stinter.
+
+**A drop the scheduler interrupted is left out of the time.** The time stamp counter runs on
+while a thread is off its processor, so a sampled drop that was preempted is timed with other
+threads' slices in it. On the 4-core CI runner, R1 at 8 threads once read "at least 200% of
+the threads' CPU time" that way. A sample longer than 50 µs (`collector::CEILING`) still counts
+as a call from its thread, in its window and at its line, but adds only the timing's own ticks
+to the sum and nothing to the mean. R1's mean drop at 16 threads is 1,408 to 1,477 ticks,
+about 0.6 µs, so the ceiling is 80 times that; a preempted thread is off its processor for at
+least the scheduler's base slice, 2.8 ms on this kernel (`/sys/kernel/debug/sched/base_slice_ns`,
+Linux 6.18 under WSL2). *Measured* on 2026-12-05: R1 at 16
+threads on 4 processors (`taskset -c 0-3`) had 10 such samples in a million, and its three
+objects read 5 to 10% each. The snapshot counts them as `preempted`.
 
 **The cost figure.** `est_ticks = (sum(sampled cycles) − samples × timer) × N`: an estimate of
 the time stamp ticks all threads spent inside `_Py_DecRefShared` on this object, with the
@@ -675,7 +709,16 @@ reach when the report is written. `_boot` starts the tap, which calibrates, patc
 interpreter would. It compiles and executes the program itself, not through `runpy`, because
 `runpy.run_path` puts `sys.modules` back as it was when the program ends
 ([runpy](https://docs.python.org/3.15/library/runpy.html#runpy.run_path)), and the program's
-module, still in `sys.modules`, is how a finding gets its name. Worker threads sample as they go. When the program ends (it returns, calls
+module, still in `sys.modules`, is how a finding gets its name. The program has to meet the
+interpreter it would have met under `python`, so `_boot` compiles it from a syntax tree: on a
+free-threaded build, `compile()` of source text keeps the code's constants mortal, where the
+interpreter's own compile of a script makes them immortal
+([bltinmodule.c](https://github.com/python/cpython/blob/v3.14.10/Python/bltinmodule.c#L875-L887),
+[codeobject.c](https://github.com/python/cpython/blob/v3.14.10/Objects/codeobject.c#L142-L147)).
+*Measured* on 3.14.10, before that was found: `ftscalingbench`'s `mult_constant` ran six times
+slower on 16 threads than on one under Stinter, against seven times faster without it, and the
+report named its constant `1.01`. The program's `__main__` also gets the `builtins` module as
+its `__builtins__`, not the module's dict. Worker threads sample as they go. When the program ends (it returns, calls
 `sys.exit`, raises, or is stopped with Ctrl+C), the tap stops sampling, drains the rings, and
 hands the tables to `resolve.py`; the text report is printed after the program's own output,
 the same report is saved as JSON when `--out FILE` names a file, and Stinter exits with the
@@ -724,7 +767,7 @@ Finding 1 of 1: reference-count contention
   Held by     the global SHARED in partial_toy.py, set at line 19
   Shared by   16 threads, two or more of them at once in 99% of 10 ms windows
   Cost        at least 25% of the threads' CPU time goes to dropping references to it
-              (412 ticks per drop; 21 when uncontended on this machine)
+              (412 ticks per drop on average; 21 when uncontended on this machine)
   Touched at  partial_toy.py:30   fn(2)   16 threads   100% of samples   inside C: partial_vectorcall
   Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines
 
@@ -740,7 +783,7 @@ Finding 1 of 1: reference-count contention
 
 Nothing else passed the thresholds. 3 shared but uncontended objects and 2 short-lived
 objects are listed with --all. Samples dropped: 0. Thresholds: 200 samples, 2 threads,
-20% overlap, 2.0x uncontended cost, 1% of CPU time.
+20% overlap, 1.5x uncontended cost, 1% of CPU time.
 ```
 
 When nothing passes: "No reference-count contention found. If the program still doesn't scale,
@@ -775,15 +818,15 @@ Shared but uncontended 2 of 18
   Held by     no module global
   Shared by   16 threads, two or more of them at once in 100% of 10 ms windows
   Cost        at least 0.8% of the threads' CPU time goes to dropping references to it
-              (24 ticks per drop; 24 when uncontended on this machine)
+              (24 ticks per drop on average; 24 when uncontended on this machine)
   Touched at  resolver_compiler.py:321   container.scope == scope   16 threads   100% of samples   bytecode: COMPARE_OP
-  Short of    2.0x uncontended cost, 1% of CPU time
+  Short of    1.5x uncontended cost, 1% of CPU time
 
 Short-lived 1 of 2
   Object      dict, gone before the program ended
   Shared by   4 threads, two or more of them at once in 90% of 10 ms windows
   Cost        at least 4% of the threads' CPU time goes to dropping references to it
-              (400 ticks per drop; 21 when uncontended on this machine)
+              (400 ticks per drop on average; 21 when uncontended on this machine)
   Touched at  server.py:41   handle(request)   4 threads   100% of samples   bytecode: CALL
 ```
 
@@ -960,8 +1003,14 @@ measures):
 | R4 | The `ftscalingbench` benchmarks that report "slower" on 3.15.2 at 16 threads | whatever Stinter finds; each finding is checked by the immortal experiment | per finding |
 
 **Controls** (the right answer is no finding, so they test G2): R1 with a partial per thread;
-a pure-computation loop over thread-local data; the `ftscalingbench` benchmarks that scale to at
-least 8x at 16 threads; and R1 under the GIL build, where `run` must refuse.
+a pure-computation loop over thread-local data (`bench/local_compute.py`); CPython's
+`ftscalingbench` benchmarks that scale on the interpreter at hand; and R1 under the GIL build,
+where `run` must refuse. On 3.15.2 at 16 threads every benchmark but `deepcopy` scales (6.2x to
+8.4x, median of 5 runs on 2026-12-05); on 3.14.10, every one but `deepcopy`, `descriptor`,
+`enum_attr` and the two namedtuple benchmarks (6.9x to 9.3x; those five run 0.1x to 0.5x).
+R1's own per-thread fix reaches 7.7x on the same machine, so 8x, the bar first planned, is
+above what this machine gives anything. The benchmarks that don't scale are findings, and R4's. `ftscalingbench` is copied as published at
+tag `v3.15.2` into `bench/vendor/`.
 
 **Libraries to hunt in.** These are candidates, not claims: each has free-threaded wheels for
 3.14 and 3.15 on PyPI (checked 2026-12-02), and each is normally used with one long-lived object

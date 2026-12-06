@@ -160,8 +160,8 @@ windows and the drop count were built with the tap in M0.3.
   names a file, and `run` takes `--all` as well, so the closing's "listed with --all" holds
   with or without a file.
 
-- [ ] **M1.3 — The controls, and the thresholds set from them.** The pure-computation loop and
-  the `ftscalingbench` benchmarks that scale to 8x or more join R1's per-thread control in
+- [x] **M1.3 — The controls, and the thresholds set from them.** The pure-computation loop and
+  the `ftscalingbench` benchmarks that scale join R1's per-thread control in
   `bench/`; the five thresholds, and which figure the cost test reads, are set from what R1,
   its per-thread control and those controls measure. R2 is not something the thresholds have
   to catch: at its own speed it waits for locks and is M7's reproducer (DESIGN.md §9), and
@@ -171,8 +171,22 @@ windows and the drop count were built with the tap in M0.3.
   cost, so the median misses it; and a drop that is preempted is timed by the wall clock, so
   with more threads than processors "at least" may read high, which is not measured yet.
   **Test:** zero findings on every control (R1 per-thread, the pure-computation loop, the
-  `ftscalingbench` benchmarks that scale to 8x or more, and a refusal on the GIL build).
+  `ftscalingbench` benchmarks that scale, and a refusal on the GIL build).
   **Number:** false findings on all controls (target 0).
+  **Done 2026-12-05.** 0 false findings in 18 control runs: R1 `perthread`,
+  `bench/local_compute.py` and the `ftscalingbench` benchmarks that scale, 3 runs each at 16
+  threads on each of CPython 3.15.2 and 3.14.10 (WSL2, Ryzen 9 8940HX; Windows processor load
+  47% then 30% around the 3.15.2 runs, 29% then 4% around the 3.14.10 runs). With the GIL on,
+  `run` refuses in the design's words and exits 1. R1 shared is one finding in 12 of 12 runs at
+  2, 4, 8 and 16 threads on 3.15.2 (at least 19% of the CPU time at 2 threads, 37 to 38% at 16). The
+  cost test now reads the mean drop, with a bar of 1.5x; a sample longer than 50 µs counts as a
+  call but not as time, so a preemption can't push a share over 100%. Which `ftscalingbench`
+  benchmarks scale depends on the interpreter (3.15.2: all but `deepcopy`; 3.14.10: also not
+  `descriptor`, `enum_attr` and the two namedtuple ones), and the rest are findings. 8x, the
+  bar first planned, is above what this machine gives anything, so the controls are those
+  that scale 6x or more. The controls also found two places where Stinter ran a program
+  differently from `python`, both fixed: its code constants were left mortal, and its
+  `__builtins__` was a dict (DESIGN.md §4.3, §5).
 
 - [x] **M1.4 — Naming without changing the program.** Keeping every hot object alive made R2
   about 65% faster (DESIGN.md §9). Now objects are named by matching the ones still alive

@@ -30,14 +30,15 @@ It needs no root, no hardware counters and no special Python build, so it works 
 CI and WSL2. Planned for Linux x86-64 and aarch64, CPython 3.14t and 3.15t, installed from PyPI
 into the free-threaded environment.
 
-**Status:** early, 2026-12-04. On Linux x86-64, `stinter run` runs a program under the sampler
+**Status:** early, 2026-12-05. On Linux x86-64, `stinter run` runs a program under the sampler
 and prints the report: on the reproducer for CPython issue 159157 it is one finding, the
 partial bound to the global `SHARED`, with the line that calls it and `partial_vectorcall`,
-and on the per-thread control it finds nothing. `stinter try` measures what that finding is
+and on the controls (the per-thread fix, a loop over each thread's own data, and CPython's own
+scaling benchmarks) it finds nothing, on 3.14 and 3.15. `stinter try` measures what that finding is
 worth, `stinter curve` how a program scales, and `stinter doctor` checks the interpreter.
 [bench/results](bench/results/README.md) has the first numbers. Each finding says what share
-of the threads' CPU time went to dropping references to the object, at least, and what one
-drop cost beside an uncontended one timed on the same machine at start; an object that is
+of the threads' CPU time went to dropping references to the object, at least, and what a
+drop cost on average beside an uncontended one timed on the same machine at start; an object that is
 shared but costs no more than that is not a finding. `stinter run --out FILE` saves the
 report as JSON, `stinter report FILE` prints it again, and `--all` lists the objects that
 were shared but not fought over. Not built yet: aarch64. Objects are named by matching the ones still alive when the program ends, so naming
@@ -118,10 +119,10 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
    uv run python -m stinter run -- python bench/r1_partial.py shared 2 16
    ```
 
-   The program's own output comes first, then the report (same machine and day):
+   The program's own output comes first, then the report (same machine, 2026-12-05):
 
    ```text
-   calls/s=3.17M  r1_partial shared, 16 threads, 2 s, CPython 3.15.2, GIL off
+   calls/s=3.39M  r1_partial shared, 16 threads, 2 s, CPython 3.15.2, GIL off
 
    Stinter 0.0.1 · python 3.15.2 free-threaded · 17 threads · 2.2 s · 1 in 64 shared decrements sampled
 
@@ -129,8 +130,8 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
      Object      functools.partial  functools.partial(<function f>, 1)
      Held by     the global SHARED in r1_partial.py, set at line 34
      Shared by   16 threads, two or more of them at once in 100% of 10 ms windows
-     Cost        at least 41% of the threads' CPU time goes to dropping references to it
-                 (912 ticks per drop; 23 when uncontended on this machine)
+     Cost        at least 38% of the threads' CPU time goes to dropping references to it
+                 (1,463 ticks per drop on average; 23 when uncontended on this machine)
      Touched at  r1_partial.py:54   SHARED()   16 threads   100% of samples   inside C: partial_vectorcall
      Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines
 
@@ -145,7 +146,7 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
      Test  python -m stinter try --immortal r1_partial:SHARED -- python bench/r1_partial.py shared 2 {threads}
 
    Nothing else passed the thresholds. Samples dropped: 0. Thresholds: 200 samples, 2
-   threads, 20% overlap, 2.0x uncontended cost, 1% of CPU time.
+   threads, 20% overlap, 1.5x uncontended cost, 1% of CPU time.
    ```
 
    "At least" is meant: the figure counts only the time inside the function that drops a
@@ -197,19 +198,19 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
    ```
 
    This reproducer shares a good many objects that cost nothing to share. The report's last
-   paragraph counts them ("18 shared but uncontended objects are listed with --all", same
-   machine and day), and `--all` lists each one after the findings, with the thresholds it
+   paragraph counts them ("17 shared but uncontended objects are listed with --all", same
+   machine, 2026-12-05), and `--all` lists each one after the findings, with the thresholds it
    fell short of:
 
    ```text
-   Shared but uncontended 2 of 18
+   Shared but uncontended 1 of 17
      Object      modern_di.scope.Scope  <Scope.APP: 1>
      Held by     no module global
      Shared by   16 threads, two or more of them at once in 100% of 10 ms windows
-     Cost        at least 0.8% of the threads' CPU time goes to dropping references to it
-                 (24 ticks per drop; 24 when uncontended on this machine)
+     Cost        at least 0.9% of the threads' CPU time goes to dropping references to it
+                 (136 ticks per drop on average; 23 when uncontended on this machine)
      Touched at  resolver_compiler.py:321   container.scope == scope   16 threads   100% of samples   bytecode: COMPARE_OP
-     Short of    2.0x uncontended cost, 1% of CPU time
+     Short of    1% of CPU time
    ```
 
    `run` takes `--all` too. `report --json` prints the document itself: the format is
