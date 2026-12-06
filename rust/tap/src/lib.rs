@@ -227,6 +227,7 @@ mod tap_module {
         result.set_item("samples", seen.samples)?;
         result.set_item("dropped", seen.dropped)?;
         result.set_item("untracked", seen.untracked)?;
+        result.set_item("preempted", seen.preempted)?;
         result.set_item("tracked", seen.tracked)?;
         result.set_item("threads", seen.threads)?;
         result.set_item("uncontended_cycles", seen.calibration.uncontended)?;

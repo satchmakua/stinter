@@ -67,6 +67,8 @@ class Snapshot(TypedDict):
         samples: Every sample collected.
         dropped: Samples lost because a buffer was full or none was free.
         untracked: Samples ignored because too many addresses were already tracked.
+        preempted: Samples that took longer than 50 µs, so their thread lost its
+            processor partway. They count as calls; their time is left out.
         tracked: How many object addresses are tracked.
         threads: How many distinct threads were sampled at least once.
         uncontended_cycles: The median time stamp ticks of one decrement with nobody
@@ -85,6 +87,7 @@ class Snapshot(TypedDict):
     samples: int
     dropped: int
     untracked: int
+    preempted: int
     tracked: int
     threads: int
     uncontended_cycles: int

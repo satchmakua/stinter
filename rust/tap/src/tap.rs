@@ -12,7 +12,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::calibrate::{self, Calibration};
-use crate::collector::{Site, Tables};
+use crate::collector::{CEILING, Site, Tables};
 use crate::hook::{self, State};
 use crate::hot::HotList;
 use crate::offsets::{Layout, TABLE_BYTES};
@@ -85,6 +85,9 @@ pub struct Snapshot {
     pub dropped: u64,
     /// Samples ignored because too many addresses were already tracked.
     pub untracked: u64,
+    /// Samples that took longer than [`CEILING`], so the thread lost its processor
+    /// partway; they count as calls, and their time is left out.
+    pub preempted: u64,
     /// How many object addresses are tracked.
     pub tracked: usize,
     /// How many distinct threads were sampled at least once.
@@ -233,6 +236,18 @@ fn collect(state: &State, stop: &AtomicBool) {
     drain(&state.pool, &state.hot);
 }
 
+/// The [`CEILING`] in time stamp ticks at this tick rate; 0, no ceiling, when the rate
+/// is unknown.
+fn ceiling_ticks(ticks_per_second: f64) -> u32 {
+    let ticks = CEILING.as_secs_f64() * ticks_per_second;
+    if ticks >= 1.0 {
+        // The cast saturates at u32::MAX, which is what an absurd rate deserves.
+        ticks as u32
+    } else {
+        0
+    }
+}
+
 /// Runs in the child after `fork`: the child has no collector thread, so it records
 /// nothing (DESIGN.md §6.7).
 extern "C" fn in_forked_child() {
@@ -316,10 +331,13 @@ pub unsafe fn start(rate: u32, pin: Pin, probe: *mut u8) -> Result<(), String> {
         .map_err(|_| String::from("the hook was already armed in this process"))?;
     let decrement =
         hook::original().ok_or_else(|| String::from("the hook lost the original function"))?;
+    let began = Clocks::now();
     // SAFETY: the caller vouches for `probe`, and `decrement` is the function's
     // displaced entry in the trampoline, which runs `_Py_DecRefShared` in full. The
     // patch isn't written yet, so the hook doesn't see these calls.
     let calibration = unsafe { calibrate::measure(decrement, probe, calibrate::CALLS) };
+    let (_, ticks_per_second) = Clocks::now().since(began);
+    lock(&TABLES).set_ceiling(ceiling_ticks(ticks_per_second), calibration.timer);
     // SAFETY: this is the only thread (checked above), so nothing else can be running
     // the function's first bytes; and this code is in the tap's library, not in the
     // interpreter's page.
@@ -474,6 +492,7 @@ pub fn snapshot(limit: usize) -> Snapshot {
         samples: tables.samples,
         dropped,
         untracked: tables.untracked,
+        preempted: tables.preempted,
         tracked: tables.len(),
         threads: tables.threads.len(),
         calibration,
@@ -525,6 +544,13 @@ mod tests {
         assert!(is_alive(me));
         assert!(!is_alive(0x3fff_fff0));
         assert!(thread_count().unwrap() >= 1);
+    }
+
+    #[test]
+    fn the_ceiling_is_fifty_microseconds_of_ticks() {
+        assert_eq!(ceiling_ticks(2.4e9), 120_000);
+        assert_eq!(ceiling_ticks(0.0), 0);
+        assert_eq!(ceiling_ticks(1e30), u32::MAX);
     }
 
     #[test]

@@ -11,8 +11,21 @@
 //! address has earned a place on the hot list (DESIGN.md §4.4).
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use crate::ring::Sample;
+
+/// The longest a sampled call can take and still be counted as time spent dropping the
+/// reference.
+///
+/// The time stamp counter keeps running while a thread is off its processor, so a call
+/// the scheduler preempted is timed with the other threads' slices in it, and a handful
+/// of those can make an object's share of the CPU time read over 100% (DESIGN.md §4.3).
+/// A contended drop on R1 at 16 threads takes about 0.6 µs on average, and a preempted
+/// thread is off its processor for at least the scheduler's base slice, milliseconds, so
+/// a call longer than this lost its processor partway and its time says nothing about
+/// the object.
+pub const CEILING: Duration = Duration::from_micros(50);
 
 /// The most distinct threads remembered per object.
 pub const MAX_THREADS: usize = 256;
@@ -129,6 +142,13 @@ pub struct Tables {
     heated: Vec<u64>,
     /// How many addresses have ever been reported as hot.
     hot: usize,
+    /// The [`CEILING`] in time stamp ticks; 0 until [`Tables::set_ceiling`] sets it, and
+    /// then nothing is too long.
+    ceiling: u32,
+    /// What a sample over the ceiling adds to its object's ticks: the timing's own cost.
+    timer: u32,
+    /// Samples that took longer than the ceiling, whose time was left out.
+    pub preempted: u64,
 }
 
 impl Tables {
@@ -136,6 +156,17 @@ impl Tables {
     /// is one window.
     pub fn begin_window(&mut self) {
         self.window += 1;
+    }
+
+    /// Sets how long a sampled call may take, in ticks, and what the timing alone costs.
+    ///
+    /// A longer sample still counts as a call from its thread, in its window, at its
+    /// site, but its time is left out: it adds `timer` to the object's ticks, which the
+    /// cost estimate takes back out of every sample (DESIGN.md §4.3), and nothing to the
+    /// costs the median is drawn from. So the estimate stays a lower bound.
+    pub fn set_ceiling(&mut self, ceiling: u32, timer: u32) {
+        self.ceiling = ceiling;
+        self.timer = timer;
     }
 
     /// Adds one sample to its object's row.
@@ -156,7 +187,13 @@ impl Tables {
         }
         stats.samples += 1;
         stats.ty = sample.ty;
-        stats.cycles += u64::from(sample.cycles);
+        let timed = self.ceiling == 0 || sample.cycles <= self.ceiling;
+        if timed {
+            stats.cycles += u64::from(sample.cycles);
+        } else {
+            self.preempted += 1;
+            stats.cycles += u64::from(self.timer);
+        }
         let thread = stats
             .threads
             .iter()
@@ -179,7 +216,9 @@ impl Tables {
 
         // Keep a uniform sample of the costs (reservoir sampling), so the median stays
         // honest however many calls there are.
-        if stats.costs.len() < MAX_COSTS {
+        if !timed {
+            // Not a cost: see `set_ceiling`.
+        } else if stats.costs.len() < MAX_COSTS {
             stats.costs.push(sample.cycles);
         } else {
             // xorshift64*: cheap, and good enough to pick a slot.
@@ -419,6 +458,27 @@ mod tests {
         // The kept costs are a fair sample: about a tenth are the expensive ones.
         let expensive = stats.costs.iter().filter(|&&cost| cost == 4000).count();
         assert!((20..=90).contains(&expensive), "{expensive} of {MAX_COSTS}");
+    }
+
+    #[test]
+    fn a_sample_over_the_ceiling_is_a_call_whose_time_is_left_out() {
+        let mut tables = Tables::default();
+        tables.begin_window();
+        // No ceiling yet: every sample's time counts.
+        tables.add(&sample(1, 10, 5_000_000));
+        assert_eq!(tables.object(1).unwrap().cycles, 5_000_000);
+
+        tables.set_ceiling(1000, 24);
+        for (tid, cycles) in [(10, 100), (11, 1000), (11, 1001), (12, 9_000_000)] {
+            tables.add(&sample(2, tid, cycles));
+        }
+        let stats = tables.object(2).unwrap();
+        // Counted as calls from their threads; their time is the timer's.
+        assert_eq!((stats.samples, stats.threads.len()), (4, 3));
+        assert_eq!(stats.cycles, 100 + 1000 + 24 + 24);
+        assert_eq!(stats.costs, [100, 1000]);
+        assert_eq!(stats.overlap_windows, 1);
+        assert_eq!(tables.preempted, 2);
     }
 
     #[test]
