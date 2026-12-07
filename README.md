@@ -30,13 +30,17 @@ It needs no root, no hardware counters and no special Python build, so it works 
 CI and WSL2. Planned for Linux x86-64 and aarch64, CPython 3.14t and 3.15t, installed from PyPI
 into the free-threaded environment.
 
-**Status:** early, 2026-12-05. On Linux x86-64, `stinter run` runs a program under the sampler
+**Status:** early, 2026-12-06. On Linux x86-64, `stinter run` runs a program under the sampler
 and prints the report: on the reproducer for CPython issue 159157 it is one finding, the
 partial bound to the global `SHARED`, with the line that calls it and `partial_vectorcall`,
 and on the controls (the per-thread fix, a loop over each thread's own data, and CPython's own
 scaling benchmarks) it finds nothing, on 3.14 and 3.15. `stinter try` measures what that finding is
 worth, `stinter curve` how a program scales, and `stinter doctor` checks the interpreter.
-[bench/results](bench/results/README.md) has the first numbers. Each finding says what share
+[bench/results](bench/results/README.md) has the benchmark, which one command
+(`bench/hunt.py`) reruns and rewrites: R1 to R3, pydantic, msgspec, Jinja2 and every
+`ftscalingbench` benchmark on 3.14 and 3.15, with every finding priced by `try`. In Jinja2 it
+names MarkupSafe's `Markup` class, which every escape takes a reference to through `super()`;
+making it immortal for the run was worth 1.28x at 16 threads on 3.15.2 and 1.38x on 3.14.10. Each finding says what share
 of the threads' CPU time went to dropping references to the object, at least, and what a
 drop cost on average beside an uncontended one timed on the same machine at start; an object that is
 shared but costs no more than that is not a finding. `stinter run --out FILE` saves the
