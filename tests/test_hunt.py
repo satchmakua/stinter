@@ -179,6 +179,19 @@ def test_merge_keeps_the_programs_a_partial_run_left_out() -> None:
     assert set(merged["results"]) == {"r1", "r3"}
     assert merged["results"]["r1"]["curves"][hunt.AS_WRITTEN] == [point(1, 2.0)]
     assert hunt.merge(None, new) is new
+    assert "commit" not in merged["results"]["r1"]
+    assert merged["results"]["r3"]["commit"] == "17bb674c0ffee"
+    assert merged["results"]["r3"]["date"] == "2026-12-05"
+
+
+def test_the_page_names_each_run_a_merged_file_holds() -> None:
+    data = dataset("3.15.2", {"r1": result("r1", [], []), "r4-deepcopy": result("r4-x", [], [])})
+    assert hunt.provenance(data) == "measured 2026-12-05 at commit `17bb674`"
+    data["results"]["r1"]["commit"] = "0123456789"
+    data["results"]["r1"]["date"] = "2026-12-04"
+    assert hunt.provenance(data) == (
+        "measured R1 on 2026-12-04 at commit `0123456`; R4 on 2026-12-05 at commit `17bb674`"
+    )
 
 
 def test_page_puts_both_interpreters_newest_first_and_judges_each_finding() -> None:

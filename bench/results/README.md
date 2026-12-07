@@ -2,8 +2,8 @@
 
 Every number on this page was measured by `bench/hunt.py`, which rewrote the page from them; rerunning it replaces them all. Rates are millions of calls a second, all threads together; a speedup is the rate at the most threads over the rate at one. Charts have logarithmic axes, so a curve that scales perfectly runs along the dashed line.
 
-- **CPython 3.15.2**, free-threaded, measured 2026-12-06 on AMD Ryzen 9 8940HX with Radeon Graphics (32 CPUs), Linux 6.18.58.1-microsoft-standard-WSL2 at commit `4133a25`. Threads 1, 2, 4, 8, 16; every point is the median of 5 runs of 2 s after one warm-up (R3: 10,000,000 points, timed by itself). Processor load when each program started: 3% to 99%.
-- **CPython 3.14.10**, free-threaded, measured 2026-12-06 on AMD Ryzen 9 8940HX with Radeon Graphics (32 CPUs), Linux 6.18.58.1-microsoft-standard-WSL2 at commit `4133a25`. Threads 1, 2, 4, 8, 16; every point is the median of 5 runs of 2 s after one warm-up (R3: 10,000,000 points, timed by itself). Processor load when each program started: 0% to 100%.
+- **CPython 3.15.2**, free-threaded, on AMD Ryzen 9 8940HX with Radeon Graphics (32 CPUs), Linux 6.18.58.1-microsoft-standard-WSL2; measured R1, R3, pydantic, msgspec, the control on 2026-12-05 at commit `3f9db29`; R2, Jinja2, R4 on 2026-12-06 at commit `4133a25`. Threads 1, 2, 4, 8, 16; every point is the median of 5 runs of 2 s after one warm-up (R3: 10,000,000 points, timed by itself). Processor load when each program started: 3% to 99%.
+- **CPython 3.14.10**, free-threaded, on AMD Ryzen 9 8940HX with Radeon Graphics (32 CPUs), Linux 6.18.58.1-microsoft-standard-WSL2; measured R1, R3, pydantic, msgspec, the control on 2026-12-06 at commit `3f9db29`; R2, Jinja2, R4 on 2026-12-06 at commit `4133a25`. Threads 1, 2, 4, 8, 16; every point is the median of 5 runs of 2 s after one warm-up (R3: 10,000,000 points, timed by itself). Processor load when each program started: 0% to 100%.
 
 To rerun it, on each interpreter in turn (an hour or two each):
 

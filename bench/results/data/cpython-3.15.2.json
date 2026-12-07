@@ -178,7 +178,9 @@
     }
    ],
    "fixed_findings": [],
-   "problem": null
+   "problem": null,
+   "commit": "3f9db29a25cf0a95dfe81f7a727771149ed34e50",
+   "date": "2026-12-05"
   },
   "r2": {
    "name": "r2",
@@ -337,7 +339,9 @@
      "problem": null
     }
    ],
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r3": {
    "name": "r3",
@@ -460,7 +464,9 @@
    },
    "findings": [],
    "fixed_findings": [],
-   "problem": null
+   "problem": null,
+   "commit": "3f9db29a25cf0a95dfe81f7a727771149ed34e50",
+   "date": "2026-12-05"
   },
   "pydantic": {
    "name": "pydantic",
@@ -583,7 +589,9 @@
    },
    "findings": [],
    "fixed_findings": [],
-   "problem": null
+   "problem": null,
+   "commit": "3f9db29a25cf0a95dfe81f7a727771149ed34e50",
+   "date": "2026-12-05"
   },
   "msgspec": {
    "name": "msgspec",
@@ -706,7 +714,9 @@
    },
    "findings": [],
    "fixed_findings": [],
-   "problem": null
+   "problem": null,
+   "commit": "3f9db29a25cf0a95dfe81f7a727771149ed34e50",
+   "date": "2026-12-05"
   },
   "jinja2": {
    "name": "jinja2",
@@ -989,7 +999,9 @@
      "problem": null
     }
    ],
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "local": {
    "name": "local",
@@ -1055,7 +1067,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "3f9db29a25cf0a95dfe81f7a727771149ed34e50",
+   "date": "2026-12-05"
   },
   "r4-object_cfunction": {
    "name": "r4-object_cfunction",
@@ -1088,7 +1102,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-cmodule_function": {
    "name": "r4-cmodule_function",
@@ -1121,7 +1137,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-object_lookup_special": {
    "name": "r4-object_lookup_special",
@@ -1154,7 +1172,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-context_manager": {
    "name": "r4-context_manager",
@@ -1187,7 +1207,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-mult_constant": {
    "name": "r4-mult_constant",
@@ -1220,7 +1242,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-generator": {
    "name": "r4-generator",
@@ -1253,7 +1277,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-pymethod": {
    "name": "r4-pymethod",
@@ -1286,7 +1312,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-pyfunction": {
    "name": "r4-pyfunction",
@@ -1319,7 +1347,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-module_function": {
    "name": "r4-module_function",
@@ -1352,7 +1382,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-load_string_const": {
    "name": "r4-load_string_const",
@@ -1385,7 +1417,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-load_tuple_const": {
    "name": "r4-load_tuple_const",
@@ -1418,7 +1452,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-create_pyobject": {
    "name": "r4-create_pyobject",
@@ -1451,7 +1487,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-create_closure": {
    "name": "r4-create_closure",
@@ -1484,7 +1522,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-create_dict": {
    "name": "r4-create_dict",
@@ -1517,7 +1557,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-thread_local_read": {
    "name": "r4-thread_local_read",
@@ -1550,7 +1592,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-method_caller": {
    "name": "r4-method_caller",
@@ -1583,7 +1627,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-instantiate_dataclass": {
    "name": "r4-instantiate_dataclass",
@@ -1616,7 +1662,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-instantiate_namedtuple": {
    "name": "r4-instantiate_namedtuple",
@@ -1649,7 +1697,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-instantiate_typing_namedtuple": {
    "name": "r4-instantiate_typing_namedtuple",
@@ -1682,7 +1732,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-super_call": {
    "name": "r4-super_call",
@@ -1748,7 +1800,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-classmethod_call": {
    "name": "r4-classmethod_call",
@@ -1781,7 +1835,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-staticmethod_call": {
    "name": "r4-staticmethod_call",
@@ -1814,7 +1870,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-descriptor": {
    "name": "r4-descriptor",
@@ -1847,7 +1905,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-deepcopy": {
    "name": "r4-deepcopy",
@@ -1949,7 +2009,9 @@
     }
    ],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-setattr_non_interned": {
    "name": "r4-setattr_non_interned",
@@ -1982,7 +2044,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   },
   "r4-enum_attr": {
    "name": "r4-enum_attr",
@@ -2015,7 +2079,9 @@
    },
    "findings": [],
    "fixed_findings": null,
-   "problem": null
+   "problem": null,
+   "commit": "4133a25d24e23f91a2049cdbba57eaec931fa9e1",
+   "date": "2026-12-06"
   }
  }
 }

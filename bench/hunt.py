@@ -33,7 +33,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePath
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from stinter import curve, document, findings
 from stinter.resolve import Resolved
@@ -304,6 +304,9 @@ class Result(TypedDict):
         fixed_findings: Findings on the fixed program, which should have none; None when
             it wasn't run.
         problem: Why a step failed, or None.
+        commit: The repository's commit it was measured at; absent in data written before
+            a partial run kept the results it didn't rerun.
+        date: When it was measured, as an ISO 8601 date; absent the same way.
     """
 
     name: str
@@ -312,6 +315,8 @@ class Result(TypedDict):
     findings: list[Finding]
     fixed_findings: list[Finding] | None
     problem: str | None
+    commit: NotRequired[str]
+    date: NotRequired[str]
 
 
 class Measured(TypedDict):
@@ -342,8 +347,8 @@ class Dataset(TypedDict):
         machine: The processor architecture.
         processor: The processor's model name, or empty when unknown.
         cpus: The processors the hunt could use.
-        commit: The repository's commit, or empty when unknown.
-        date: When the last program finished, as an ISO 8601 date.
+        commit: The repository's commit at the latest run, or empty when unknown.
+        date: When the latest run finished, as an ISO 8601 date.
         settings: How it was measured.
         results: Every program's result, by name.
     """
@@ -499,13 +504,52 @@ def merge(old: Dataset | None, new: Dataset) -> Dataset:
         new: What this run measured.
 
     Returns:
-        ``new``, with the programs it didn't run kept from ``old``.
+        ``new``, with the programs it didn't run kept from ``old``, each still saying the
+        commit and date it was measured at.
     """
     if old is None:
         return new
+    kept: dict[str, Result] = {}
+    for name, result in old["results"].items():
+        stamped = result.copy()
+        stamped.setdefault("commit", old["commit"])
+        stamped.setdefault("date", old["date"])
+        kept[name] = stamped
     merged = new.copy()
-    merged["results"] = {**old["results"], **new["results"]}
+    merged["results"] = {**kept, **new["results"]}
     return merged
+
+
+def provenance(data: Dataset) -> str:
+    """Say when and at which commit an interpreter's programs were measured.
+
+    A partial run keeps the programs it didn't rerun, so one data file can hold results
+    from several runs; each is named with the programs measured at it.
+
+    Args:
+        data: The interpreter's data.
+
+    Returns:
+        Such as ``measured 2026-12-06 ... at commit `4133a25```, without the processor.
+    """
+    runs: dict[tuple[str, str], list[str]] = {}
+    for name, result in data["results"].items():
+        when = (result.get("date", data["date"]), result.get("commit", data["commit"]))
+        runs.setdefault(when, []).append(name)
+    if len(runs) <= 1:
+        date, commit = next(iter(runs), (data["date"], data["commit"]))
+        at = f" at commit `{commit[:7]}`" if commit else ""
+        return f"measured {date}{at}"
+    short = {program.name: program.title.split(":")[0].split()[0] for program in PROGRAMS}
+    short.update({program.name: "the control" for program in PROGRAMS if program.group == CONTROL})
+    parts = []
+    for (date, commit), names in sorted(runs.items()):
+        named = [short.get(name, name) for name in names if not name.startswith("r4-")]
+        if any(name.startswith("r4-") for name in names):
+            named.append("R4")
+        at = f" at commit `{commit[:7]}`" if commit else ""
+        parts.append(f"{', '.join(named)} on {date}{at}")
+    return "measured " + "; ".join(parts)
 
 
 def version_key(version: str) -> tuple[int, ...]:
@@ -647,7 +691,6 @@ def where(data: Dataset) -> str:
     """
     settings = data["settings"]
     counts = ", ".join(str(count) for count in settings["threads"])
-    commit = f" at commit `{data['commit'][:7]}`" if data["commit"] else ""
     loads = [result["load"] for result in data["results"].values() if result["load"] is not None]
     load = (
         f" Processor load when each program started: {min(loads):.0f}% to {max(loads):.0f}%."
@@ -655,9 +698,9 @@ def where(data: Dataset) -> str:
         else ""
     )
     return (
-        f"- **CPython {data['python']}**, free-threaded, measured {data['date']} on "
+        f"- **CPython {data['python']}**, free-threaded, on "
         f"{data['processor'] or data['machine']} ({data['cpus']} CPUs), "
-        f"{data['system']}{commit}. Threads {counts}; every point is the median of "
+        f"{data['system']}; {provenance(data)}. Threads {counts}; every point is the median of "
         f"{plural(settings['repeat'], 'run')} of {settings['seconds']:g} s after one warm-up "
         f"(R3: {settings['points']:,} points, timed by itself).{load}"
     )
@@ -1338,7 +1381,12 @@ def main(arguments: Sequence[str] | None = None) -> int:
         for program in every
         if not wanted or program.name in wanted or ("r4" in wanted and program.group == R4)
     ]
+    commit = head_commit(BENCH.parent / ".git")
     results = {program.name: hunt(program, settings, options.load) for program in chosen}
+    today = datetime.now().astimezone().date().isoformat()
+    for result in results.values():
+        result["commit"] = commit
+        result["date"] = today
     version = platform.python_version()
     new = Dataset(
         format=FORMAT,
@@ -1347,8 +1395,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         machine=platform.machine(),
         processor=processor_name(cpuinfo()),
         cpus=os.process_cpu_count() or 0,
-        commit=head_commit(BENCH.parent / ".git"),
-        date=datetime.now().astimezone().date().isoformat(),
+        commit=commit,
+        date=today,
         settings=Measured(
             threads=list(settings.threads),
             repeat=settings.repeat,
