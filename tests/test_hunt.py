@@ -247,3 +247,25 @@ def test_only_refuses_a_name_it_does_not_know() -> None:
     )
     assert run.returncode == 2
     assert "--only takes these names" in run.stderr
+
+
+@pytest.mark.parametrize(
+    ("rows", "target", "says"),
+    [
+        (
+            [hunt.Tried(threads=16, before=1.0, immortal=1.3)],
+            "m:SHARED",
+            "`SHARED`, 1.30x: shared by the fix too",
+        ),
+        (
+            [hunt.Tried(threads=16, before=1.0, immortal=1.02)],
+            "m:SHARED",
+            "`SHARED`, 1.02x: a false finding",
+        ),
+        ([], None, "`SHARED`: a false finding"),
+    ],
+)
+def test_a_control_finding_is_false_unless_try_says_it_is_worth_10_percent(
+    rows: list[hunt.Tried], target: str | None, says: str
+) -> None:
+    assert hunt.control_verdict(finding(tried=rows, target=target)) == says

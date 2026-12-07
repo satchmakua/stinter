@@ -588,6 +588,24 @@ def verdict(finding: Finding) -> str:
     return "real" if round(worth, 2) >= WORTH else "false: under 10%"
 
 
+def control_verdict(finding: Finding) -> str:
+    """Say what a finding on a control is.
+
+    Args:
+        finding: The finding.
+
+    Returns:
+        Its name and gain, then ``shared by the fix too`` when making it immortal gained
+        at least `WORTH` (the fix leaves it shared, so the threads still fight over it),
+        else ``a false finding``.
+    """
+    worth = gain(finding)
+    if worth is not None and round(worth, 2) >= WORTH:
+        return f"`{finding['name']}`, {times(worth)}: shared by the fix too"
+    measured = "" if worth is None else f", {times(worth)}"
+    return f"`{finding['name']}`{measured}: a false finding"
+
+
 def by_program(datasets: Sequence[Dataset]) -> dict[str, list[tuple[Dataset, Result]]]:
     """Gather every interpreter's result for each program.
 
@@ -706,7 +724,8 @@ def control_rows(
         titles: Each program's title, by name.
 
     Returns:
-        The rows: program, interpreter, its findings (none is right).
+        The rows: program, interpreter, its findings (none is right), each with what
+        ``try`` made of it.
     """
     rows = []
     for name, runs in gathered.items():
@@ -719,7 +738,7 @@ def control_rows(
                 label = titles.get(name, name)
             else:
                 continue
-            names = ", ".join(f"`{each['name']}`" for each in found) or "none"
+            names = "; ".join(control_verdict(each) for each in found) or "none"
             rows.append(f"| {label} | {data['python']} | {names} |")
     return rows
 
@@ -828,7 +847,10 @@ def render(datasets: Sequence[Dataset]) -> str:
         "## Controls",
         "",
         "Programs where the right answer is no finding (DESIGN.md §7.1): each fixed program, "
-        "the local control, and the `ftscalingbench` benchmarks that scale.",
+        "the local control, and the `ftscalingbench` benchmarks that scale. A finding there "
+        "that `try` shows is worth 10% or more is real: the fix leaves that object shared "
+        "(Jinja2's per-thread environments still escape through the one `Markup` class). Any "
+        "other is a false finding.",
         "",
         "| Program | CPython | Findings |",
         "|---|---|---|",
@@ -984,11 +1006,12 @@ def profile(program: Program, mode: str, settings: Settings) -> list[Finding]:
     ]
 
 
-def attempt(program: Program, finding: Finding, settings: Settings) -> Finding:
+def attempt(program: Program, mode: str, finding: Finding, settings: Settings) -> Finding:
     """Measure what making a finding immortal is worth, with ``stinter try``.
 
     Args:
         program: The program it was found in.
+        mode: The mode it was found in.
         finding: The finding, with a target.
         settings: The run's settings.
 
@@ -1012,7 +1035,7 @@ def attempt(program: Program, finding: Finding, settings: Settings) -> Finding:
             "--rate",
             RATE,
             "--",
-            *argv(program, program.before, settings),
+            *argv(program, mode, settings),
         ],
         capture_output=True,
         text=True,
@@ -1033,6 +1056,25 @@ def attempt(program: Program, finding: Finding, settings: Settings) -> Finding:
     measured["immortal"] = immortal_line(result.stdout)
     measured["tried"] = tried
     return measured
+
+
+def tried_all(program: Program, mode: str, settings: Settings) -> list[Finding]:
+    """Run ``stinter run`` on one mode, then ``stinter try`` on its costliest findings.
+
+    Args:
+        program: The program.
+        mode: The mode.
+        settings: The run's settings; ``tries`` caps the findings tried.
+
+    Returns:
+        Every finding, the first ``tries`` of those a module global holds measured.
+    """
+    found = profile(program, mode, settings)
+    for index, finding in enumerate(found[: settings.tries]):
+        if finding["target"] is not None:
+            print(f"  stinter try --immortal {finding['target']}", flush=True)
+            found[index] = attempt(program, mode, finding, settings)
+    return found
 
 
 def processor_load(command: str | None) -> float | None:
@@ -1081,7 +1123,7 @@ def hunt(program: Program, settings: Settings, load: str | None) -> Result:
             result["curves"][AS_WRITTEN] = written
             if not in_r4(result):
                 print("  scales: a control", flush=True)
-                result["findings"] = profile(program, program.before, settings)
+                result["findings"] = tried_all(program, program.before, settings)
                 return result
             middle = [count for count in counts if count not in ends]
             written = [written[0], *measure(command, middle, settings.repeat), written[1]]
@@ -1094,14 +1136,10 @@ def hunt(program: Program, settings: Settings, load: str | None) -> Result:
                 argv(program, program.after, settings), counts, settings.repeat
             )
         print("  stinter run", flush=True)
-        result["findings"] = profile(program, program.before, settings)
-        for index, finding in enumerate(result["findings"][: settings.tries]):
-            if finding["target"] is not None:
-                print(f"  stinter try --immortal {finding['target']}", flush=True)
-                result["findings"][index] = attempt(program, finding, settings)
+        result["findings"] = tried_all(program, program.before, settings)
         if program.after is not None:
             print("  stinter run, fixed", flush=True)
-            result["fixed_findings"] = profile(program, program.after, settings)
+            result["fixed_findings"] = tried_all(program, program.after, settings)
     except (curve.CurveError, RuntimeError, OSError) as problem:
         result["problem"] = f"stopped: {problem}"
         print(f"  {result['problem']}", flush=True)

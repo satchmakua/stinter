@@ -96,6 +96,31 @@ def test_locate_follows_the_global_then_the_attributes() -> None:
     assert try_.locate(Target("settings", "LIMIT"), modules) == [3]
 
 
+class Doubled:
+    """A descriptor: reading it through its class gives 2, not itself."""
+
+    def __get__(self, instance: object, owner: type | None = None) -> int:
+        return 2
+
+
+class Holder:
+    plain = [1]
+    doubled = Doubled()
+    counted = staticmethod(len)
+
+
+class Child(Holder):
+    pass
+
+
+def test_locate_reads_a_class_attribute_as_the_report_names_it() -> None:
+    modules = {"__main__": module("__main__", "/work/app.py", Holder=Holder, Child=Child)}
+    assert try_.locate(Target("app", "Holder", ("plain",)), modules) is Holder.plain
+    assert try_.locate(Target("app", "Holder", ("doubled",)), modules) is vars(Holder)["doubled"]
+    assert isinstance(try_.locate(Target("app", "Child", ("counted",)), modules), staticmethod)
+    assert try_.locate(Target("app", "Child", ("__name__",)), modules) == "Child"
+
+
 @pytest.mark.parametrize(
     ("target", "says"),
     [

@@ -173,8 +173,11 @@ def program_names(main: ModuleType) -> set[str]:
 def locate(target: Target, modules: Mapping[str, ModuleType]) -> object:
     """Find the object a target names.
 
-    Following an attribute can run the program's own code (a property, say); that is
-    the program reading its own object, at the moment the experiment starts.
+    An attribute of a class is read from the class's own namespace, as the report named
+    it: the descriptor, staticmethod or enum member itself, not what reading it through
+    the class would give. Any other attribute is read as the program reads it, which can
+    run the program's own code (a property, say); that is the program reading its own
+    object, at the moment the experiment starts.
 
     Args:
         target: The target.
@@ -204,7 +207,7 @@ def locate(target: Target, modules: Mapping[str, ModuleType]) -> object:
             if attribute.startswith("["):
                 thing = item(thing, attribute)
             else:
-                thing = getattr(thing, attribute)
+                thing = attribute_of(thing, attribute)
         except Exception as problem:  # whatever the program's own attribute access raises
             what = f"item {attribute}" if attribute.startswith("[") else f"attribute {attribute}"
             raise Unreachable(
@@ -212,6 +215,25 @@ def locate(target: Target, modules: Mapping[str, ModuleType]) -> object:
             ) from problem
         reached = f"{reached}{field_label(attribute)}"
     return thing
+
+
+def attribute_of(thing: object, attribute: str) -> object:
+    """Read one attribute the way the report names it.
+
+    Args:
+        thing: The object reached so far.
+        attribute: The attribute's name.
+
+    Returns:
+        For a class, the value in the first namespace of its method resolution order that
+        has the name, untouched; otherwise ``getattr``'s answer.
+    """
+    if isinstance(thing, type):
+        for kind in thing.__mro__:
+            names = vars(kind)
+            if attribute in names:
+                return names[attribute]
+    return getattr(thing, attribute)
 
 
 def field_label(field: str) -> str:
