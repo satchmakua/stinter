@@ -596,6 +596,9 @@ def test_origins_finds_where_a_finding_was_created(tmp_path: Path) -> None:
 
     again = stinter_run("--origins", "--", sys.executable, str(program))
     assert again.returncode == 0, again.stderr
+    # A second run is a second measurement: on two processors it can miss the cost bar
+    # the first one cleared, and then there is no finding to look the origin up for.
+    needs_a_fight("Finding 1 of 1" in again.stdout)
     assert "Running the program again with tracemalloc on, for --origins." in again.stderr
     assert held in again.stdout
     assert "  Created at  program.py:7" in again.stdout
