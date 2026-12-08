@@ -57,7 +57,9 @@ Stinter doesn't measure yet), took 8 threads from 0.83x of one thread to 4.88x (
 CPython 3.15.2, 2026-12-05). aarch64 is built and tested on GitHub's arm64 runner (a 2-CPU
 Neoverse-N2), where the issue 159157 reproducer gets the same finding, at least 7 to 9% of the
 CPU time on those two CPUs (CPython 3.15.2, 2026-12-08); it has no numbers from a larger aarch64
-machine yet. Objects are named by matching the ones still alive when the program ends, so naming them
+machine yet. The four wheels (3.14t and 3.15t, x86-64 and aarch64, `manylinux_2_28`) are built
+by the release workflow, each on its own processor, and each is installed with pip in a clean
+container and run before it is kept; none is published yet. Objects are named by matching the ones still alive when the program ends, so naming them
 doesn't change how the program runs: the modern-di reproducer runs within 1% of its own speed
 under Stinter. An object the program drops before it ends has no name unless `--pin` keeps it
 alive, which can change the program's timing (that reproducer runs 50% faster with it), and the
@@ -284,6 +286,13 @@ To use Python 3.14 instead, put `UV_PYTHON=3.14t` in front of the `uv` commands.
 
 - **`cargo clippy --all-features` needs a Python to build against.** If it picks the wrong one,
   point it at the environment's: `PYO3_PYTHON=$(uv run which python)`.
+
+- **The release wheels** come from [`.github/workflows/release.yml`](.github/workflows/release.yml),
+  started by hand (`gh workflow run release.yml`) or by a `v*` tag. It builds both
+  interpreters' wheels in the `manylinux_2_28` image on an x86-64 and an arm64 runner,
+  installs each with pip in a clean glibc 2.28 container with no network, runs `doctor` and
+  the first reproducer there, and keeps the wheels as the run's artifacts. It publishes
+  nothing. `uv build --wheel` on your own machine makes a wheel for that machine's C library.
 
 ---
 

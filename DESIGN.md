@@ -218,7 +218,7 @@ Versions are the current releases on 2026-12-02.
 | Command line, report, experiments | **Python 3.14+**, standard library only (`argparse`, `json`, `ctypes`, `tracemalloc`, `gc`) | Runs inside the target interpreter, so it can look up the objects it found. No dependencies to install into someone's free-threaded environment. |
 | Charts for the benchmark | **matplotlib**, in the `bench` extra only | SVG curves for the README and the results page. |
 | Build | **maturin 1.16** | Builds the Rust extension and the Python package into one wheel. |
-| Wheels | `cp314-cp314t` and `cp315-cp315t`, `manylinux_2_28` x86_64 and aarch64 | One wheel per interpreter. Not the new free-threaded stable ABI (`abi3t`, [PEP 803](https://docs.python.org/3.15/whatsnew/3.15.html)): the tap depends on per-version internals anyway. |
+| Wheels | `cp314-cp314t` and `cp315-cp315t`, `manylinux_2_28` x86_64 and aarch64 | One wheel per interpreter, built in the `manylinux_2_28` image on a runner of its own processor: never cross-compiled, never under emulation. Not the new free-threaded stable ABI (`abi3t`, [PEP 803](https://docs.python.org/3.15/whatsnew/3.15.html)): the tap depends on per-version internals anyway. |
 | Publishing | PyPI through GitHub Actions Trusted Publishing | No tokens. |
 | Tests | `cargo test`, **pytest**, the benchmark suite as an acceptance test | Section 6.8. |
 | CI | GitHub Actions, `ubuntu-24.04` and `ubuntu-24.04-arm`, interpreters from **uv** (python-build-standalone) | uv installs `3.14t` and `3.15t` in seconds, and its builds are what I measured on. |

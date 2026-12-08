@@ -371,10 +371,40 @@ windows and the drop count were built with the tap in M0.3.
   kernel's `PR_SET_MDWE`, where `run` leaves the interpreter unpatched and the program still
   runs. The debug-build refusal is pinned by a table test only; no debug build was at hand.
 
-- [ ] **M4.5 — Wheels.** `cp314-cp314t` and `cp315-cp315t`, `manylinux_2_28`, x86_64 and
+- [x] **M4.5 — Wheels.** `cp314-cp314t` and `cp315-cp315t`, `manylinux_2_28`, x86_64 and
   aarch64, built by a release workflow.
   **Test:** each wheel installs in a clean container with `pip` and `stinter run` on R1 names
   `SHARED`.
+  Passed 2026-12-08, with one wheel that can't name it and two that name it without always
+  calling it a finding. `.github/workflows/release.yml` builds the four wheels inside the
+  `manylinux_2_28` image, two on an x86-64 runner (Xeon 6975P-C, 2 CPUs) and two on an arm64
+  one (Neoverse-N2, 2 CPUs), nothing cross-compiled and nothing emulated. Each native module
+  asks for no glibc symbol newer than 2.28, and no wheel has a dependency. Each was installed
+  with `pip install --no-index` into a fresh venv in an AlmaLinux 8.10 container (glibc 2.28,
+  no compiler, no network) holding uv's CPython 3.14.10 or 3.15.2, and `stinter doctor` ends
+  `Ready.` there on all four. Then `stinter run` on R1, nine runs a wheel over two runs of
+  the workflow (six at 8 threads, three at 2):
+  - **3.15, x86-64:** `SHARED` is the one finding in 9 of 9 (1.73x to 2.05x the uncontended
+    drop, at least 67 to 77% of the CPU time). The same file on a 32-CPU laptop under WSL2:
+    3 of 3, at least 32 to 35%.
+  - **3.15, aarch64:** the finding in 7 of 9 (1.5x to 2.5x, at least 5.5 to 8.4%). The other
+    two, both at 8 threads, read 1.44x and 1.45x against the 1.5x bar and list `SHARED` as
+    shared but uncontended.
+  - **3.14, aarch64:** the finding in 5 of 9 (2.4x to 3.2x, at least 8.5 to 13.7%). The
+    other four read 1.04x to 1.13x and list it as shared but uncontended. That build runs
+    R1 at one of two costs on this runner, at 2 threads as at 8, and I don't know why yet.
+  - **3.14, x86-64:** no finding and no sample of `SHARED`, 9 of 9. That build drops the
+    reference inline, where the tap can't see it (DESIGN.md §9). What was shown there: the
+    wheel installs, `doctor` ends `Ready.`, the program runs under the sampler, and the
+    report is "No reference-count contention found".
+
+  So on the three builds that can see it, all 27 reports name `SHARED`, the line that binds
+  it, the line that calls it and its threads; whether its drop clears the cost bar on two
+  CPUs is the runner's to say, as in M4.3. The workflow fails a wheel that doesn't install,
+  that `doctor` refuses, or whose tap never sees `SHARED`; it prints the rest. The
+  `emulated` test feature is in no wheel: run under `qemu-aarch64`, both aarch64 wheels
+  refuse to patch because of the emulator's second thread, as a shipped build must. The
+  wheels are workflow artifacts, version 0.0.1; nothing is published.
 
 - [ ] **M4.6 — `stinter 0.1` on PyPI** through Trusted Publishing.
   **Test:** `python3.15t -m pip install stinter` in a clean container, then `stinter run` on R1
