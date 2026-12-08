@@ -427,8 +427,16 @@ taken the way a sampled object's is: a timing over the 50 µs ceiling is left ou
 its medians, which the thresholds below were set with. *Measured* on 2026-12-08 under
 `qemu-aarch64` 10.2.1, which is emulation, so no timing from it is a result: the counter
 reports 1 GHz and moves in steps of about 1 µs, 970,125 of 1,000,000 back-to-back reads were
-0 ticks apart, and both medians came out 0. Whether 1.5x is the right bar against a mean is for
-an aarch64 machine to say (M4.3).
+0 ticks apart, and both medians came out 0.
+
+*Measured* on 2026-12-08 on GitHub's `ubuntu-24.04-arm` runner (Neoverse-N2, 2 CPUs, CPython
+3.15.2 and 3.14.10, three CI runs): the counter reports 1 GHz to within 0.01%, the timing
+alone averages 13.3 to 13.5 ticks and the uncontended decrement 13.4 to 14.0. Nearly all of
+the baseline is the timing itself, so the 1.5x bar there means a drop that averages about 20
+ticks, 6.7 ns more than it costs alone. R1 passes it at 2, 4 and 8 threads on both
+interpreters, at 1.7x to 3.4x (23 to 45 ticks a drop). Nothing else does: R2's objects read
+1.01x to 1.73x and are each under 0.5% of the CPU time, R3's query point reads 1.01x to 1.05x
+on those two CPUs, and the controls share nothing. The bar stays 1.5x on aarch64.
 
 **An object is a finding when all of these hold:**
 
@@ -1156,7 +1164,8 @@ split.
   immortal-experiment gain; at least one upstream pull request.
 - **M4: aarch64 and the first release.** The aarch64 patcher, CI on `ubuntu-24.04-arm`, wheels for
   3.14t and 3.15t on both architectures, `doctor`, `stinter 0.1` on PyPI. **Number:** R1 to R3
-  results identical in findings on x86-64 and aarch64.
+  results identical in findings on x86-64 and aarch64. (Measured on 2-CPU runners: identical
+  for R1 on 3.15 and the controls, not shown for R2 and R3; section 9.)
 - **M5: Hardware ground truth.** `stinter verify` with `perf c2c` and the heap map, run on this
   laptop booted into Linux from a USB drive (IBS on Zen 4). **Number:** agreement with the
   hardware's top 10 on each reproducer (target 9 of 10), and bare-metal curves beside the WSL2
@@ -1208,7 +1217,22 @@ time.
   reference to the partial itself on every call (its header shows the shared count in use
   after four threads have called it, on both builds), so on x86-64 Stinter sees nothing shared
   in R1 and on the aarch64 build, under `qemu-aarch64`, it names `SHARED`. The x86-64 report
-  is the one missing something.
+  is the one missing something. On hardware it is the same: on GitHub's arm64 runner R1 on
+  3.14.10 was a finding in 5 of 6 runs (2.5x to 3.4x, at least 9 to 16% of the CPU time), and
+  on the x86-64 runners in none of 6.
+- **A small finding is one machine's.** *Measured* on 2026-12-08 on GitHub's runners, 2 CPUs
+  each, over three CI runs. R1 on 3.15.2 is one finding, `SHARED`, on x86-64 and aarch64 every
+  time, and the controls are clean on both. R2's and R3's objects are never findings on the
+  aarch64 runner (a Neoverse-N2). On the x86-64 runners they sit on the 1.5x bar, 1.4x to
+  1.7x at 2 threads as at 8, and fall either side of it by the processor the job was given: 3
+  to 13 findings on R2 and none on R3 on a Xeon 6975P-C, none on R2 and one on R3 on an EPYC
+  7763.
+  In time, R2's drops run 4 to 15 ns over the uncontended one on the x86-64 runners and 0.1
+  to 10 ns over on the Neoverse-N2, most under 3. R3's own finding (section 7) needs more
+  threads running at once than two CPUs give. So M4's number, findings identical on x86-64
+  and aarch64, holds for R1 on 3.15 and for the controls; R1 on 3.14 differs for the reason
+  above; and R2 and R3 are not shown either way. → An aarch64 machine with 8 or more cores
+  settles R3. The bar on small x86-64 machines is section 4.3's known price.
 - **Increments are invisible.** `Py_INCREF` on a shared object is an inline atomic add. → Counted
   as the mirror of decrements, and the cost figure is stated as a lower bound; the real gain
   comes from `try`.
@@ -1276,9 +1300,17 @@ time.
 - **Open:** whether `PyUnstable_SetImmortal` is relaxed to objects allocated by the calling
   thread (CPython issue [150865](https://github.com/python/cpython/issues/150865), opened
   2026-06-03, open). If it is, `try` could use a public API and the fix catalogue gains a row.
-- **Open:** whether the 5% overhead holds at 1 in 64 on aarch64, where reading the time counter
-  costs differently, and whether the 1.5x cost bar holds there against a baseline that is a
-  mean (section 4.3). M4 measures both.
+- **Open:** whether the 5% overhead (G3) holds at 16 threads on aarch64. No aarch64 machine
+  with 16 cores was at hand. *Measured* on 2026-12-08 on GitHub's 2-CPU `ubuntu-24.04-arm`
+  runner (Neoverse-N2): the timing costs 13.3 ns there, against 10 to 12 ns on the x86-64
+  runners, and R2 at 8 threads ran -8.8%, +3.0%, -6.7% and +3.4% under Stinter (each the
+  median of five rounds, alone and profiled in turn; four jobs), against -5.1% to -11.4% on
+  x86-64 runners of the same size. This laptop held to two of its CPUs loses 10.1% the same
+  way, and nothing it can measure with all 32 (+7.7% at 8 threads, -1.6% at 2, inside the
+  spread between rounds). So where a program's threads take every CPU, sampling costs about
+  10% on either processor, which G3 doesn't promise against; the collector's own CPU time is
+  the likely cause and is not yet measured. The 1.5x cost bar against a mean baseline is
+  settled in section 4.3.
 
 ---
 

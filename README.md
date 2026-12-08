@@ -31,35 +31,37 @@ CI and WSL2. Planned for Linux x86-64 and aarch64, CPython 3.14t and 3.15t, inst
 into the free-threaded environment.
 
 **Status:** early, 2026-12-08. On Linux x86-64, `stinter run` runs a program under the sampler
-and prints the report: on the reproducer for CPython issue 159157 it is one finding, the
-partial bound to the global `SHARED`, with the line that calls it and `partial_vectorcall`,
-and on the controls (the per-thread fix, a loop over each thread's own data, and CPython's own
-scaling benchmarks) it finds nothing, on 3.14 and 3.15. `stinter try` measures what that finding is
+and prints the report: on the reproducer for CPython issue 159157 it is one finding, the partial
+bound to the global `SHARED`, with the line that calls it and `partial_vectorcall`, and on the
+controls (the per-thread fix, a loop over each thread's own data, and CPython's own scaling
+benchmarks) it finds nothing, on 3.14 and 3.15. `stinter try` measures what that finding is
 worth, `stinter curve` how a program scales, and `stinter doctor` checks the interpreter.
-[bench/results](bench/results/README.md) has the benchmark, which one command
-(`bench/hunt.py`) reruns and rewrites: R1 to R3, pydantic, msgspec, Jinja2 and every
-`ftscalingbench` benchmark on 3.14 and 3.15, with every finding priced by `try`. In Jinja2 it
-names MarkupSafe's `Markup` class, which every escape takes a reference to through `super()`;
-making it immortal for the run was worth 1.28x at 16 threads on 3.15.2 and 1.38x on 3.14.10. Each finding says what share
-of the threads' CPU time went to dropping references to the object, at least, and what a
-drop cost on average beside an uncontended one timed on the same machine at start; an object that is
-shared but costs no more than that is not a finding. `stinter run --out FILE` saves the
-report as JSON, `stinter report FILE` prints it again, and `--all` lists the objects that
-were shared but not fought over. A finding is named by what holds it: a global, a class
-attribute (`Config.CACHE`), another object's attribute (`SHARED.table`) or an item
-(`REGISTRY['main']`), each with the line that binds it; by the call that handed it to a thread
+[bench/results](bench/results/README.md) has the benchmark, which one command (`bench/hunt.py`)
+reruns and rewrites: R1 to R3, pydantic, msgspec, Jinja2 and every `ftscalingbench` benchmark on
+3.14 and 3.15, with every finding priced by `try`. In Jinja2 it names MarkupSafe's `Markup`
+class, which every escape takes a reference to through `super()`; making it immortal for the run
+was worth 1.28x at 16 threads on 3.15.2 and 1.38x on 3.14.10. Each finding says what share of
+the threads' CPU time went to dropping references to the object, at least, and what a drop cost
+on average beside an uncontended one timed on the same machine at start; an object that is
+shared but costs no more than that is not a finding. `stinter run --out FILE` saves the report
+as JSON, `stinter report FILE` prints it again, and `--all` lists the objects that were shared
+but not fought over. A finding is named by what holds it: a global, a class attribute
+(`Config.CACHE`), another object's attribute (`SHARED.table`) or an item (`REGISTRY['main']`),
+each with the line that binds it; by the call that handed it to a thread
 (`threading.Thread(args=...)`, `ThreadPoolExecutor.submit`); and, with `--origins`, by the line
 it was created at, from a second run with tracemalloc on that is not measured. On the
 nearest-neighbour search from the forum (`bench/r3_nearest.py`, 10 million points) it names the
-query point every thread reads, its three floats, and the line that hands it to the threads;
-its fix for that, with a slice of the points per thread for the lock wait on the points
-(which Stinter doesn't measure yet), took 8 threads from 0.83x of one thread to 4.88x (same
-machine, CPython 3.15.2, 2026-12-05). aarch64 is built and runs under emulation (`qemu-aarch64`), where the reproducer gets the same finding; it has not run on an aarch64 machine yet, so it has no numbers. Objects are named by matching the ones still alive when the program ends, so naming
-them doesn't change how the program runs: the modern-di reproducer runs within 1% of its own
-speed under Stinter. An object the program drops before it ends has no name unless `--pin`
-keeps it alive, which can change the program's timing (that reproducer runs 50% faster
-with it), and the report says when it was made that way.
-[ROADMAP.md](ROADMAP.md) has the order.
+query point every thread reads, its three floats, and the line that hands it to the threads; its
+fix for that, with a slice of the points per thread for the lock wait on the points (which
+Stinter doesn't measure yet), took 8 threads from 0.83x of one thread to 4.88x (same machine,
+CPython 3.15.2, 2026-12-05). aarch64 is built and tested on GitHub's arm64 runner (a 2-CPU
+Neoverse-N2), where the issue 159157 reproducer gets the same finding, at least 7 to 9% of the
+CPU time on those two CPUs (CPython 3.15.2, 2026-12-08); it has no numbers from a larger aarch64
+machine yet. Objects are named by matching the ones still alive when the program ends, so naming them
+doesn't change how the program runs: the modern-di reproducer runs within 1% of its own speed
+under Stinter. An object the program drops before it ends has no name unless `--pin` keeps it
+alive, which can change the program's timing (that reproducer runs 50% faster with it), and the
+report says when it was made that way. [ROADMAP.md](ROADMAP.md) has the order.
 
 ---
 

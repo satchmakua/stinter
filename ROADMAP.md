@@ -330,10 +330,31 @@ windows and the drop count were built with the tap in M0.3.
   beside the emulator), any timing, and the single-thread check as shipped (qemu keeps a thread
   of its own in the process, so the test build leaves one out).
 
-- [ ] **M4.3 — CI on `ubuntu-24.04-arm`, and the aarch64 numbers.** The gate on real aarch64
+- [x] **M4.3 — CI on `ubuntu-24.04-arm`, and the aarch64 numbers.** The gate on real aarch64
   hardware for 3.14t and 3.15t.
   **Number:** R1 to R3 findings identical on x86-64 and aarch64, and what the sampler costs at
   1 in 64 there (DESIGN.md §9's open question).
+
+  Passed 2026-12-08: the gate is green on GitHub's `ubuntu-24.04-arm` runner (Neoverse-N2,
+  2 CPUs) for CPython 3.15.2 and 3.14.10, in three CI runs. The numbers, all from 2-CPU
+  runners, and not all the ones hoped for:
+  - **Findings.** R1 on 3.15.2 is one finding, `SHARED`, on both processors in every run
+    (aarch64: 1.7x to 2.5x the uncontended drop at 2, 4 and 8 threads, at least 7 to 9% of the
+    CPU time), and both controls are clean on both. R1 on 3.14.10 is a finding on aarch64 (5
+    of 6 runs) and not on x86-64, where that build drops the reference inline (DESIGN.md §9).
+    R2 and R3 are never findings on the aarch64 runner; on the x86-64 runners their objects
+    sit on the 1.5x bar and are findings or not by the processor the job was given. So
+    "identical" holds for R1 on 3.15 and the controls, and is not shown for R2 and R3: R3's
+    finding needs more than two threads running at once, and no aarch64 machine with more
+    cores was at hand.
+  - **The baseline.** The counter runs at 1 GHz; the timing alone is 13.3 to 13.5 ticks and
+    the uncontended drop 13.4 to 14.0. The 1.5x bar stays (DESIGN.md §4.3).
+  - **The sampler's cost at 1 in 64.** R2 at 8 threads on the runner's 2 CPUs: -8.8%, +3.0%,
+    -6.7%, +3.4% over four jobs, against -5.1% to -11.4% on x86-64 runners of the same size.
+    A laptop held to 2 CPUs loses 10% too, so that is the machine's size and not the
+    processor. G3's 16-thread figure on aarch64 is still open (DESIGN.md §9).
+  - **Not shown:** a guarded page staying guarded. The runner's processor has no branch
+    target identification, so that test has nothing to check there.
 
 - [ ] **M4.4 — The full `doctor`.** Patchability (the patch worked out and not written,
   `--dry-run`), threads already running, the timer, whether code pages may be changed, and the

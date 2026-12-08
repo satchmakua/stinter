@@ -106,27 +106,9 @@ jobs:
                   )
           PY
           for program in "r1_partial.py shared 1 N" "r2_modern_di.py shared 1 N" "r3_nearest.py shared N --points 2000000"; do
-            for threads in 8 4 "$(nproc)"; do
+            for threads in 8 "$(nproc)"; do
               echo "bench/${program//N/$threads}"
               uv run python -m stinter run --out "$RUNNER_TEMP/report.json" -- python bench/${program//N/$threads} > /dev/null
               uv run python "$RUNNER_TEMP/table.py" "$RUNNER_TEMP/report.json"
-            done
-          done
-
-      # Not a check either: what the sampler costs here. Each program alone and under
-      # Stinter, five times, alternating, so the two share whatever else the runner does.
-      # At 8 threads, and at one thread per processor, where the threads aren't also
-      # waiting for each other's turn on a core.
-      - name: Rates alone and profiled
-        run: |
-          lscpu | grep -E "^(Architecture|CPU\(s\)|Vendor ID|Model name)" || true
-          rate() { grep -o 'calls/s=[0-9.]*M' | head -1; }
-          for program in "r1_partial.py shared 1" "r1_partial.py perthread 1" "r2_modern_di.py shared 1"; do
-            for threads in 8 "$(nproc)"; do
-              for round in 1 2 3 4 5; do
-                alone=$(uv run python bench/$program $threads | rate)
-                profiled=$(uv run python -m stinter run -- python bench/$program $threads | rate)
-                echo "$program $threads, round $round: alone $alone, profiled $profiled"
-              done
             done
           done
