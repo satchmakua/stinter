@@ -75,3 +75,18 @@ jobs:
           uv run python -m stinter run -- python bench/r1_partial.py perthread 1 8
           uv run python -m stinter run -- python bench/local_compute.py local 1 8
           uv run python -m stinter run -- python bench/r2_modern_di.py shared 1 8
+          uv run python -m stinter run -- python bench/r3_nearest.py shared 8 --points 2000000
+
+      # Not a check either: what the sampler costs here. Each program alone and under
+      # Stinter, five times, alternating, so the two share whatever else the runner does.
+      - name: Rates alone and profiled
+        run: |
+          lscpu | grep -E "^(Architecture|CPU\(s\)|Vendor ID|Model name)" || true
+          rate() { grep -o 'calls/s=[0-9.]*M' | head -1; }
+          for program in "r1_partial.py shared 1 8" "r1_partial.py perthread 1 8" "r2_modern_di.py shared 1 8"; do
+            for round in 1 2 3 4 5; do
+              alone=$(uv run python bench/$program | rate)
+              profiled=$(uv run python -m stinter run -- python bench/$program | rate)
+              echo "$program, round $round: alone $alone, profiled $profiled"
+            done
+          done
