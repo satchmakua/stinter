@@ -356,11 +356,20 @@ windows and the drop count were built with the tap in M0.3.
   - **Not shown:** a guarded page staying guarded. The runner's processor has no branch
     target identification, so that test has nothing to check there.
 
-- [ ] **M4.4 — The full `doctor`.** Patchability (the patch worked out and not written,
+- [x] **M4.4 — The full `doctor`.** Patchability (the patch worked out and not written,
   `--dry-run`), threads already running, the timer, whether code pages may be changed, and the
-  scan for direct writes to the shared count outside the hooked function (DESIGN.md §6.7, §9).
+  scan for copies of the decrement outside the hooked function (DESIGN.md §6.7, §9).
   **Test:** `stinter doctor` ends `Ready.` on both interpreters and both processors, and names
   the reason in plain words on an interpreter built to be refused.
+  Passed 2026-12-08, CPython 3.15.2 and 3.14.10: `doctor` ends `Ready.` on x86-64 (WSL2 and
+  GitHub's runners) and on aarch64 (under `qemu-aarch64`, and on GitHub's arm64 runner), in
+  about 0.2 s on x86-64 with the 47,000 functions of the interpreter's file read. On every
+  one of the four builds it ends `Ready. One blind spot`: 9 to 17 functions carry a copy of
+  the decrement the tap can't see (DESIGN.md §9), which is a limit of every report so far
+  and not a refusal. Refused in plain words, each on a real process: a GIL build (the
+  system's CPython 3.14.4), a thread started before Stinter, and a process under the
+  kernel's `PR_SET_MDWE`, where `run` leaves the interpreter unpatched and the program still
+  runs. The debug-build refusal is pinned by a table test only; no debug build was at hand.
 
 - [ ] **M4.5 — Wheels.** `cp314-cp314t` and `cp315-cp315t`, `manylinux_2_28`, x86_64 and
   aarch64, built by a release workflow.
