@@ -1,0 +1,33 @@
+# _Py_DecRefShared, all 468 bytes, from CPython 3.14.10 free-threaded, linux aarch64 gnu,
+# python-build-standalone as installed by uv. In that binary it sits at 0x75c08c.
+# Read 2026-12-08 with objdump -s over the symbol sizes readelf --dyn-syms gives.
+fd 7b bc a9 f8 5f 01 a9 f6 57 02 a9 f4 4f 03 a9
+fd 03 00 91 15 08 40 f9 48 00 80 52 f3 03 00 aa
+02 40 00 91 b6 12 00 d1 bf 0a 00 f1 e0 03 15 aa
+01 31 96 9a f7 27 9f 1a 53 7a 26 94 1f 00 15 eb
+a0 01 00 54 f4 03 00 aa 55 00 80 52 96 12 00 d1
+9f 0a 00 f1 62 42 00 91 a1 32 96 9a e0 03 14 aa
+f7 27 9f 1a 48 7a 26 94 1f 00 14 eb f4 03 00 aa
+e1 fe ff 54 97 06 00 35 df 0e 00 f1 c0 00 00 54
+f4 4f 43 a9 f6 57 42 a9 f8 5f 41 a9 fd 7b c4 a8
+c0 03 5f d6 68 0e 40 f9 16 5d 40 f9 17 21 40 f9
+00 00 a0 d2 00 05 80 f2 1f 20 03 d5 1f 20 03 d5
+49 d0 3b d5 34 69 60 f8 89 aa 41 f9 a9 03 09 cb
+38 fd 4e 93 1f 07 00 f1 ad 04 00 54 95 61 00 d0
+a8 7e 47 f9 48 07 00 b5 e0 03 13 aa e0 02 3f d6
+93 56 40 f9 7f 02 00 f1 08 1b 44 fa ab fc ff 54
+96 fc 77 36 76 00 80 52 97 61 00 d0 68 0e 40 f9
+69 02 40 f9 7f 02 00 f9 18 21 40 f9 28 f9 7f 92
+76 0a 00 f9 88 56 00 f9 89 00 00 36 68 2e 40 39
+08 01 00 32 68 2e 00 39 a8 7e 47 f9 e8 03 00 b5
+e0 03 13 aa 00 03 3f d6 93 56 40 f9 13 fe ff b5
+d0 ff ff 17 e0 03 13 aa f4 4f 43 a9 f6 57 42 a9
+f8 5f 41 a9 fd 7b c4 a8 9b fb 07 14 96 fb 77 36
+08 ad 40 f9 88 01 00 b5 68 2e 40 39 a8 01 00 36
+68 2e 40 39 08 19 1f 12 68 2e 00 39 28 00 80 52
+89 56 40 f9 93 56 00 f9 08 01 09 aa 68 02 00 f9
+bc ff ff 17 e0 03 13 aa 00 01 3f d6 60 fe ff 35
+e8 03 1f aa f7 ff ff 17 e2 82 47 f9 e0 03 13 aa
+21 00 80 52 00 01 3f d6 de ff ff 17 89 61 00 d0
+e0 03 13 aa 21 00 80 52 22 81 47 f9 00 01 3f d6
+c2 ff ff 17
