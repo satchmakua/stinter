@@ -121,14 +121,14 @@ def test_the_tap_sees_what_r2_shares_on_both_versions() -> None:
     assert scope["overlap_windows"] >= 0.5 * scope["windows"]
 
     # The tap timed its uncontended decrements before it patched anything, and kept the
-    # clocks the cost figures need. On x86-64 a timed call costs at least what the timing
-    # does, give or take a tick: where the counter moves in steps, both medians are one
-    # step, read as 23 or 24. On aarch64 both are means, each a fraction of a tick on a
-    # coarse counter, and too close to put in order.
+    # clocks the cost figures need. On x86-64 both figures are medians, so each is at least
+    # one step of the counter. Which is larger isn't checked: they are timed in separate
+    # loops, and either can land a step above the other. On aarch64 both are means, and the
+    # timing alone can be too small a fraction of a tick to count on.
     assert snapshot["calibration_calls"] == 100_000
     assert snapshot["uncontended_cycles"] > 0
     if platform.machine() == "x86_64":
-        assert 0 < snapshot["timer_cycles"] <= snapshot["uncontended_cycles"] + 1
+        assert snapshot["timer_cycles"] > 0
     assert snapshot["cpu_seconds"] > 0
     assert snapshot["ticks_per_second"] > 1e6
 

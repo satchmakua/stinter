@@ -172,20 +172,18 @@ mod tests {
     }
 
     /// Only where the figures are medians: one step of the counter is the least either
-    /// can read there. Two means on a coarse counter are too close, and too noisy, to
-    /// put in order.
+    /// can read there. Which of the two is larger is not asserted. They are timed in
+    /// separate loops, and on a counter that moves in steps either can land a step above
+    /// the other: a 4-core runner once read 26 for the call and 52 for the timing alone.
     #[cfg(target_arch = "x86_64")]
     #[test]
-    fn a_call_costs_more_than_the_timing_alone() {
+    fn both_medians_are_at_least_a_step_of_the_counter() {
         let mut header = [0u64; 4];
         // SAFETY: as in the test above.
         let costs = unsafe { measure(drop_one, header.as_mut_ptr().cast(), 20_000) };
         let calibration = costs.calibration(0);
         assert!(calibration.timer > 0.0, "{calibration:?}");
-        assert!(
-            calibration.uncontended >= calibration.timer,
-            "{calibration:?}"
-        );
+        assert!(calibration.uncontended > 0.0, "{calibration:?}");
     }
 
     #[test]
