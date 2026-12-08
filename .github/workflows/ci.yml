@@ -1,5 +1,5 @@
 # CI: lint, docstrings, types and tests for the tap and the command line, on both
-# supported interpreters, on every push and pull request.
+# supported interpreters and both supported processors, on every push and pull request.
 name: CI
 
 on:
@@ -9,10 +9,11 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
         python: ["3.14t", "3.15t"]
     env:
       UV_PYTHON: ${{ matrix.python }}
@@ -53,6 +54,12 @@ jobs:
       - name: Rust tests
         run: cargo test
 
+      # Says whether this runner's processor has branch target identification: without
+      # it the guarded-page test has nothing to check and prints that it was skipped.
+      - name: Guarded page (aarch64)
+        if: runner.arch == 'ARM64'
+        run: cargo test -p stinter-tap --lib guarded -- --nocapture
+
       - name: Python tests
         run: uv run pytest
 
@@ -63,7 +70,8 @@ jobs:
       # beside a laptop's. A 4-core runner orders close findings differently.
       - name: Reports on the reproducers
         run: |
-          uv run python -m stinter run -- python bench/r1_partial.py shared 1 8
+          uv run python -m stinter run --out r1.json -- python bench/r1_partial.py shared 1 8
+          uv run python -c "import json; print('calibration:', json.load(open('r1.json'))['calibration'])"
           uv run python -m stinter run -- python bench/r1_partial.py perthread 1 8
           uv run python -m stinter run -- python bench/local_compute.py local 1 8
           uv run python -m stinter run -- python bench/r2_modern_di.py shared 1 8
