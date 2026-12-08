@@ -126,7 +126,9 @@ def start(rate: int = DEFAULT_RATE, *, pin: str = PIN_HARMLESS) -> None:
     """
     begin = getattr(_tap, "start", None)
     if begin is None:
-        raise TapRefused("The tap can't patch this processor's machine code yet; x86-64 only.")
+        raise TapRefused(
+            "The tap can't patch this processor's machine code; x86-64 and aarch64 only."
+        )
     try:
         begin(rate, pin)
     except RuntimeError as reason:

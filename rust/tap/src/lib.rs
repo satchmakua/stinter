@@ -20,17 +20,19 @@ compile_error!(
     "Stinter's tap builds on Linux only (DESIGN.md §3.2). On Windows, build inside WSL2."
 );
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub mod calibrate;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub mod clock;
 pub mod collector;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub mod hook;
 pub mod hot;
 pub mod offsets;
 pub mod patch;
 pub mod ring;
 pub mod symbols;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub mod tap;
 
 /// The `stinter._tap` extension module: what the Python side can ask the tap.
@@ -107,7 +109,7 @@ mod tap_module {
     ///
     /// Takes one reference to a fresh object the way the pin does and asks the
     /// interpreter whether it counted one more (DESIGN.md §6.6).
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     fn shared_count_is_where_expected(py: Python<'_>) -> bool {
         use std::sync::atomic::{AtomicIsize, Ordering};
 
@@ -139,7 +141,7 @@ mod tap_module {
     ///
     /// The tap times its uncontended decrements on a fresh list made here, which only
     /// this thread ever sees (DESIGN.md §4.3).
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[pyfunction]
     #[pyo3(signature = (rate = crate::tap::DEFAULT_RATE, pin = "harmless"))]
     fn start(py: Python<'_>, rate: u32, pin: &str) -> PyResult<()> {
@@ -171,7 +173,7 @@ mod tap_module {
     /// Each object arrives holding the one reference its pin took, so the address is
     /// safe to trust: the object has been alive since it was sampled. See
     /// [`crate::tap::take_pinned`].
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[pyfunction]
     fn take_pinned(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
         let pinned = PyDict::new(py);
@@ -186,17 +188,29 @@ mod tap_module {
     }
 
     /// Stops recording. Returns whether the tap was running. See [`crate::tap::stop`].
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[pyfunction]
     fn stop() -> bool {
         crate::tap::stop()
+    }
+
+    /// Stores a calibrated figure under `key`: a whole number of ticks where it is one,
+    /// as a median always is, and a fraction where the calibration took a mean.
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    fn set_ticks(result: &Bound<'_, PyDict>, key: &str, ticks: f64) -> PyResult<()> {
+        if ticks.fract() == 0.0 {
+            // The cast saturates, and a calibrated figure is never negative.
+            result.set_item(key, ticks as u64)
+        } else {
+            result.set_item(key, ticks)
+        }
     }
 
     /// Returns what the tap has seen: totals and the `limit` most sampled objects.
     ///
     /// See [`crate::tap::snapshot`]. Addresses are plain integers: nothing here turns
     /// one back into an object.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[pyfunction]
     #[pyo3(signature = (limit = 256))]
     fn snapshot(py: Python<'_>, limit: usize) -> PyResult<Bound<'_, PyDict>> {
@@ -230,8 +244,8 @@ mod tap_module {
         result.set_item("preempted", seen.preempted)?;
         result.set_item("tracked", seen.tracked)?;
         result.set_item("threads", seen.threads)?;
-        result.set_item("uncontended_cycles", seen.calibration.uncontended)?;
-        result.set_item("timer_cycles", seen.calibration.timer)?;
+        set_ticks(&result, "uncontended_cycles", seen.calibration.uncontended)?;
+        set_ticks(&result, "timer_cycles", seen.calibration.timer)?;
         result.set_item("calibration_calls", seen.calibration.calls)?;
         result.set_item("cpu_seconds", seen.cpu_seconds)?;
         result.set_item("ticks_per_second", seen.ticks_per_second)?;

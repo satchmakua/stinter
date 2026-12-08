@@ -39,7 +39,7 @@ class Thresholds:
         min_samples: Sampled calls on it.
         min_threads: Distinct threads sampled on it.
         min_overlap: The share of its windows with two or more threads on it.
-        min_cost_ratio: Its mean ticks per drop, over the uncontended median.
+        min_cost_ratio: Its mean ticks per drop, over the calibrated uncontended drop.
         min_share: The share of the threads' CPU time its drops took, at least.
     """
 
@@ -59,17 +59,18 @@ class Baseline:
     """What a run's costs are measured against (DESIGN.md §4.3).
 
     Attributes:
-        uncontended: The median time stamp ticks of one drop with nobody else on the
-            object, timed at start the way a sample is.
-        timer: The ticks the timing itself adds to each sample.
+        uncontended: The ticks one drop typically takes with nobody else on the object,
+            timed at start the way a sample is: the median on x86-64, and on aarch64,
+            where the counter can be too coarse for one, the mean.
+        timer: The ticks the timing itself adds to each sample, summed up the same way.
         cpu_ticks: The CPU time all the threads used over the run, in ticks.
         rate: The sampling rate: 1 call in this many.
         ticks_per_second: How many ticks one second took over the run, which turns any
             figure in ticks into time; 0 when it wasn't measured.
     """
 
-    uncontended: int
-    timer: int
+    uncontended: float
+    timer: float
     cpu_ticks: float
     rate: int
     ticks_per_second: float = 0.0

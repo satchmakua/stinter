@@ -1,7 +1,6 @@
 """`stinter try --immortal`: the pure parts as tables, then the real command on R1."""
 
 import os
-import platform
 import re
 import subprocess
 import sys
@@ -21,8 +20,8 @@ R1 = str(Path(__file__).parent.parent / "bench" / "r1_partial.py")
 FEW_CORES = (os.process_cpu_count() or 1) < 8
 
 needs_supported_interpreter = pytest.mark.skipif(
-    refusal(current()) is not None or platform.machine() != "x86_64",
-    reason="needs free-threaded CPython 3.14 or 3.15 on Linux x86-64 with the GIL off",
+    refusal(current()) is not None,
+    reason="needs free-threaded CPython 3.14 or 3.15 on Linux, x86-64 or aarch64, GIL off",
 )
 
 # A program with a global, one thread, and a last line that says whether the global
@@ -204,9 +203,9 @@ def test_choose_refuses_a_string_and_what_is_immortal_already() -> None:
         (None, None, "Immortal: SHARED alone (--only)."),
         (
             None,
-            "The tap can't patch this processor's machine code yet; x86-64 only.",
+            "The tap can't patch this processor's machine code; x86-64 and aarch64 only.",
             "Immortal: SHARED alone. Not profiled to see what is hot with it: The tap can't "
-            "patch this processor's machine code yet; x86-64 only.",
+            "patch this processor's machine code; x86-64 and aarch64 only.",
         ),
     ],
 )
@@ -280,8 +279,14 @@ def test_r1_prints_both_curves_and_the_gain() -> None:
             "Immortal: SHARED and its .args, .func and .keywords, hot with it when "
             "profiled at 4 threads."
         )
-    else:
+    elif sys.version_info >= (3, 15):
         assert unfought
+    else:
+        # On 3.14 each call takes and drops a reference to the partial itself. Whether the
+        # tap sees that drop is the build's doing: uv's x86-64 build of 3.14.10 has it
+        # inline in the interpreter's call handler, so nothing is shared there, and its
+        # aarch64 build calls `_Py_DecRefShared` for it (DESIGN.md §9).
+        assert unfought or lines[0] == "Immortal: SHARED, a finding when profiled at 4 threads."
 
 
 @needs_supported_interpreter

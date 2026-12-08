@@ -5,7 +5,6 @@ import enum
 import functools
 import gc
 import json
-import platform
 import subprocess
 import sys
 from pathlib import Path
@@ -21,8 +20,8 @@ from stinter.interpreter import current, refusal
 BENCH = Path(__file__).parent.parent / "bench"
 
 needs_the_tap = pytest.mark.skipif(
-    refusal(current()) is not None or platform.machine() != "x86_64",
-    reason="needs free-threaded CPython 3.14 or 3.15 on Linux x86-64 with the GIL off",
+    refusal(current()) is not None,
+    reason="needs free-threaded CPython 3.14 or 3.15 on Linux, x86-64 or aarch64, GIL off",
 )
 
 

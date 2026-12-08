@@ -25,8 +25,8 @@ NOT_A_CONTROL = {"deepcopy"} | (
 )
 
 pytestmark = pytest.mark.skipif(
-    refusal(current()) is not None or platform.machine() != "x86_64",
-    reason="needs free-threaded CPython 3.14 or 3.15 on Linux x86-64 with the GIL off",
+    refusal(current()) is not None,
+    reason="needs free-threaded CPython 3.14 or 3.15 on Linux, x86-64 or aarch64, GIL off",
 )
 only_3_15 = pytest.mark.skipif(
     sys.version_info < (3, 15),
@@ -113,7 +113,7 @@ def test_r1_is_one_finding_naming_the_partial_bound_to_shared() -> None:
         lines[8],
     )
     assert re.fullmatch(
-        r"              \([\d,]+ ticks per drop on average; [\d,]+ when uncontended on this machine\)",
+        r"              \([\d,.]+ ticks per drop on average; [\d,.]+ when uncontended on this machine\)",
         lines[9],
     )
     assert lines[10] == (
@@ -383,7 +383,7 @@ def test_a_saved_report_prints_again_as_the_run_printed_it(tmp_path: Path) -> No
 
 def test_run_all_lists_what_report_all_lists(tmp_path: Path) -> None:
     saved = tmp_path / "r2.json"
-    # R2 shares a good many objects that cost nothing to share: the list has entries.
+    # R2 shares a good many objects, some of which cost nothing to share.
     result = stinter_run(
         "--all",
         "--out",
@@ -399,10 +399,15 @@ def test_run_all_lists_what_report_all_lists(tmp_path: Path) -> None:
     printed = result.stdout.split("\n", 2)[2]
     assert stinter_report(str(saved), "--all").stdout == printed
     written = json.loads(saved.read_text())
-    assert written["uncontended"], "R2 has objects that are shared and not fought over"
-    assert f"\nShared but uncontended 1 of {len(written['uncontended'])}\n" in printed
-    assert "  Short of    " in printed
-    assert report.LISTED_ABOVE in paragraph(printed)
+    # How many of them cost nothing is the machine's to say: a few as a rule, and now
+    # and then none where everything runs slowly, as under an emulator.
+    listed = len(written["uncontended"])
+    if listed:
+        assert f"\nShared but uncontended 1 of {listed}\n" in printed
+        assert "  Short of    " in printed
+        assert report.LISTED_ABOVE in paragraph(printed)
+    else:
+        assert "\nShared but uncontended" not in printed
 
 
 def test_a_report_that_cannot_be_saved_is_refused_before_the_program_runs(tmp_path: Path) -> None:

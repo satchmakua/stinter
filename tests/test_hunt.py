@@ -226,7 +226,7 @@ def test_page_puts_both_interpreters_newest_first_and_judges_each_finding() -> N
 
 @pytest.mark.skipif(
     refusal(current()) is not None,
-    reason="needs free-threaded CPython 3.14 or 3.15 on Linux x86-64 with the GIL off",
+    reason="needs free-threaded CPython 3.14 or 3.15 on Linux, x86-64 or aarch64, GIL off",
 )
 def test_quick_hunt_writes_the_data_the_charts_and_the_page(tmp_path: Path) -> None:
     run = subprocess.run(

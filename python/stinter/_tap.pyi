@@ -71,10 +71,12 @@ class Snapshot(TypedDict):
             processor partway. They count as calls; their time is left out.
         tracked: How many object addresses are tracked.
         threads: How many distinct threads were sampled at least once.
-        uncontended_cycles: The median time stamp ticks of one decrement with nobody
-            else on the object, timed at start the way a sample is; 0 if the tap never
-            started.
-        timer_cycles: The median ticks the timing itself adds to a sample.
+        uncontended_cycles: The ticks one decrement typically takes with nobody else on
+            the object, timed at start the way a sample is; 0 if the tap never started.
+            The median on x86-64, a whole number. The mean on aarch64, where the
+            counter can be too coarse for a median, so it may be a fraction of a tick.
+        timer_cycles: The ticks the timing itself adds to a sample, summed up the same
+            way.
         calibration_calls: How many decrements the calibration timed.
         cpu_seconds: The CPU time all the process's threads used from start to stop,
             or to now while the tap runs.
@@ -90,8 +92,8 @@ class Snapshot(TypedDict):
     preempted: int
     tracked: int
     threads: int
-    uncontended_cycles: int
-    timer_cycles: int
+    uncontended_cycles: float
+    timer_cycles: float
     calibration_calls: int
     cpu_seconds: float
     ticks_per_second: float
@@ -127,7 +129,7 @@ def immortalize(thing: object) -> None:
 def start(rate: int = 64, pin: str = "harmless") -> None:
     """Start sampling calls to ``_Py_DecRefShared``, 1 in `rate`.
 
-    Call it while the process has one thread. x86-64 only for now.
+    Call it while the process has one thread. Built on x86-64 and aarch64 only.
 
     Args:
         rate: Sample 1 call in this many, on average.

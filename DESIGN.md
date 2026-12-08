@@ -416,6 +416,20 @@ is what the timing adds to every sample. *Measured* on 2026-12-04 on my Ryzen 9 
 WSL2: 23 or 24 ticks for both. The counter there moves in steps of about 24 ticks (10 ns), so
 one step is the floor of any single timing, and medians come out as multiples of it.
 
+**On aarch64 the two figures are means.** The counter there is the virtual counter
+(`cntvct_el0`), and its rate belongs to the machine, not to the processor's clock: 1 GHz from
+Armv8.6 on, and before that whatever the chip's maker chose
+([QEMU's note on its own default](https://github.com/qemu/qemu/blob/v10.2.0/target/arm/cpu.c#L1639-L1650),
+which was 62.5 MHz, a tick every 16 ns). Where a tick is longer than the call it times, most
+timings read 0 and a median says nothing. A mean still comes out right over 100,000 calls, as a
+fraction of a tick. So on aarch64 the uncontended cost and the timing's own cost are means,
+taken the way a sampled object's is: a timing over the 50 µs ceiling is left out. x86-64 keeps
+its medians, which the thresholds below were set with. *Measured* on 2026-12-08 under
+`qemu-aarch64` 10.2.1, which is emulation, so no timing from it is a result: the counter
+reports 1 GHz and moves in steps of about 1 µs, 970,125 of 1,000,000 back-to-back reads were
+0 ticks apart, and both medians came out 0. Whether 1.5x is the right bar against a mean is for
+an aarch64 machine to say (M4.3).
+
 **An object is a finding when all of these hold:**
 
 ```python
@@ -423,7 +437,7 @@ one step is the floor of any single timing, and medians come out as multiples of
 MIN_SAMPLES = 200          # enough to trust the figures
 MIN_THREADS = 2
 MIN_OVERLAP = 0.20         # share of its windows in which 2+ threads sampled it
-MIN_COST_RATIO = 1.5       # its mean cycles per drop / the calibrated uncontended median
+MIN_COST_RATIO = 1.5       # its mean cycles per drop / the calibrated uncontended cost
 MIN_SHARE = 0.01           # estimated share of the threads' CPU time (below)
 
 def is_finding(o: Sampled, base: Baseline, t: Thresholds = DEFAULT) -> bool:
@@ -1186,7 +1200,15 @@ time.
   objects of R1 at the expected rate (*measured* with the uprobe: about 1.27 million calls each in
   2 seconds), but that is one program. → M1 compares Stinter's counts with the cross-core fill
   counter on every reproducer, and `doctor` scans the binary for direct writes to offset 16
-  outside the function.
+  outside the function. It does happen. *Measured* on 2026-12-08 by disassembling the 3.14.10
+  builds uv installs: in the interpreter's handler for calling a C callable
+  (`_TAIL_CALL_CALL_NON_PY_GENERAL`) the x86-64 build carries one copy of the function's own
+  loop inline (read offset 16, subtract 4, compare-and-swap) and calls the function 7 times;
+  the aarch64 build has no such copy and calls it 8 times. On 3.14.10 R1 takes and drops a
+  reference to the partial itself on every call (its header shows the shared count in use
+  after four threads have called it, on both builds), so on x86-64 Stinter sees nothing shared
+  in R1 and on the aarch64 build, under `qemu-aarch64`, it names `SHARED`. The x86-64 report
+  is the one missing something.
 - **Increments are invisible.** `Py_INCREF` on a shared object is an inline atomic add. → Counted
   as the mirror of decrements, and the cost figure is stated as a lower bound; the real gain
   comes from `try`.
@@ -1255,7 +1277,8 @@ time.
   thread (CPython issue [150865](https://github.com/python/cpython/issues/150865), opened
   2026-06-03, open). If it is, `try` could use a public API and the fix catalogue gains a row.
 - **Open:** whether the 5% overhead holds at 1 in 64 on aarch64, where reading the time counter
-  costs differently. M4 measures it.
+  costs differently, and whether the 1.5x cost bar holds there against a baseline that is a
+  mean (section 4.3). M4 measures both.
 
 ---
 

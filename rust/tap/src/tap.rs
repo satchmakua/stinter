@@ -4,7 +4,6 @@
 //! starts the collector thread. If any check fails it changes nothing and says why, and
 //! the program runs unprofiled (DESIGN.md §6.7). A process starts the tap at most once.
 
-use std::arch::x86_64::_rdtsc;
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -131,8 +130,7 @@ impl Clocks {
         Self {
             cpu: read(libc::CLOCK_PROCESS_CPUTIME_ID),
             wall: read(libc::CLOCK_MONOTONIC),
-            // SAFETY: reading the time stamp counter has no preconditions.
-            tsc: unsafe { _rdtsc() },
+            tsc: crate::clock::ticks(),
         }
     }
 
@@ -192,9 +190,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Threads in the process that are not the program's: none, except in a build made to
+/// run under qemu-user (the `emulated` feature), which has one helper thread of its own
+/// that never runs the program's code.
+const HELPER_THREADS: usize = if cfg!(feature = "emulated") { 1 } else { 0 };
+
 /// How many threads this process has, from the kernel's list.
 fn thread_count() -> Option<usize> {
     Some(fs::read_dir("/proc/self/task").ok()?.count())
+}
+
+/// How many of `threads` are the program's own.
+fn program_threads(threads: usize) -> usize {
+    threads.saturating_sub(HELPER_THREADS)
 }
 
 /// Whether a thread of this process with that id still exists.
@@ -248,6 +256,13 @@ fn ceiling_ticks(ticks_per_second: f64) -> u32 {
     }
 }
 
+/// A calibrated figure as the whole ticks the collector adds up; a mean under half a
+/// tick is none.
+fn whole_ticks(ticks: f64) -> u32 {
+    // The cast saturates, and a calibrated figure is never negative.
+    ticks.round() as u32
+}
+
 /// Runs in the child after `fork`: the child has no collector thread, so it records
 /// nothing (DESIGN.md §6.7).
 extern "C" fn in_forked_child() {
@@ -283,7 +298,7 @@ pub unsafe fn start(rate: u32, pin: Pin, probe: *mut u8) -> Result<(), String> {
             "the sampling rate must be between 1 and {MAX_RATE}, not {rate}"
         ));
     }
-    match thread_count() {
+    match thread_count().map(program_threads) {
         Some(1) => {}
         Some(threads) => {
             return Err(format!(
@@ -327,7 +342,7 @@ pub unsafe fn start(rate: u32, pin: Pin, probe: *mut u8) -> Result<(), String> {
     };
     PINNING.store(pin != Pin::Never, Ordering::Relaxed);
     hook::set_pin_any(pin == Pin::Any);
-    hook::arm(state, prepared.original())
+    hook::arm(state, prepared.original(), prepared.call())
         .map_err(|_| String::from("the hook was already armed in this process"))?;
     let decrement =
         hook::original().ok_or_else(|| String::from("the hook lost the original function"))?;
@@ -335,9 +350,11 @@ pub unsafe fn start(rate: u32, pin: Pin, probe: *mut u8) -> Result<(), String> {
     // SAFETY: the caller vouches for `probe`, and `decrement` is the function's
     // displaced entry in the trampoline, which runs `_Py_DecRefShared` in full. The
     // patch isn't written yet, so the hook doesn't see these calls.
-    let calibration = unsafe { calibrate::measure(decrement, probe, calibrate::CALLS) };
+    let costs = unsafe { calibrate::measure(decrement, probe, calibrate::CALLS) };
     let (_, ticks_per_second) = Clocks::now().since(began);
-    lock(&TABLES).set_ceiling(ceiling_ticks(ticks_per_second), calibration.timer);
+    let ceiling = ceiling_ticks(ticks_per_second);
+    let calibration = costs.calibration(ceiling);
+    lock(&TABLES).set_ceiling(ceiling, whole_ticks(calibration.timer));
     // SAFETY: this is the only thread (checked above), so nothing else can be running
     // the function's first bytes; and this code is in the tap's library, not in the
     // interpreter's page.
@@ -424,8 +441,8 @@ pub fn take_pinned() -> Vec<usize> {
 #[must_use]
 pub fn snapshot(limit: usize) -> Snapshot {
     let never = Calibration {
-        uncontended: 0,
-        timer: 0,
+        uncontended: 0.0,
+        timer: 0.0,
         calls: 0,
     };
     let (rate, running, calibration, (cpu_seconds, ticks_per_second)) = match &*lock(&STAGE) {
@@ -551,6 +568,17 @@ mod tests {
         assert_eq!(ceiling_ticks(2.4e9), 120_000);
         assert_eq!(ceiling_ticks(0.0), 0);
         assert_eq!(ceiling_ticks(1e30), u32::MAX);
+        assert_eq!(whole_ticks(24.0), 24);
+        assert_eq!(whole_ticks(0.3), 0);
+        assert_eq!(whole_ticks(0.6), 1);
+    }
+
+    #[test]
+    fn every_thread_is_the_programs_unless_built_for_an_emulator() {
+        let helpers = usize::from(cfg!(feature = "emulated"));
+        assert_eq!(HELPER_THREADS, helpers);
+        assert_eq!(program_threads(3), 3 - helpers);
+        assert_eq!(program_threads(0), 0);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The hook: what every call to the patched `_Py_DecRefShared` runs first (x86-64).
+//! The hook: what every call to the patched `_Py_DecRefShared` runs first.
 //!
 //! The fast path is assembly: take one from this thread's countdown and, unless it hit
 //! zero, jump to the original function. It uses no register it doesn't put back, makes
@@ -6,10 +6,16 @@
 //!
 //! About 1 call in N reaches `sample`, which records the call and runs the original
 //! itself, so it can time it. The sampled path saves and restores every register a
-//! caller could be keeping a value in (all but `rax`, which carries the function's
-//! result back), the vector registers `xmm0` to `xmm15` included:
-//! the hooked function is compiled code that never clobbered most of them, and callers
-//! inside the interpreter may have been compiled knowing that.
+//! caller could be keeping a value in (all but the one that carries the function's
+//! result back: `rax`, or `x0`), the vector registers included (`xmm0` to `xmm15`, or
+//! `q0` to `q31`): the hooked function is compiled code that never clobbered most of
+//! them, and callers inside the interpreter may have been compiled knowing that.
+//!
+//! On aarch64 a function built with return-address signing may have run its `paciasp`
+//! before it reaches the hook. The sampled path hands `sample` the caller's address
+//! without the signature, and returns through an address it has taken the signature
+//! off (`xpaclri`): the function's own check of it is the one thing the sampled call
+//! skips, on the 1 call in N that takes this path.
 //!
 //! Nothing on either path allocates, takes a lock, or runs Python. The thread-local
 //! words live in a block declared here in assembly with the *initial-exec* model, so
@@ -17,10 +23,10 @@
 //! allocate the first time a thread touches a library's thread-local storage).
 
 use std::arch::global_asm;
-use std::arch::x86_64::_rdtsc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 
+use crate::clock::ticks;
 use crate::hot::HotList;
 use crate::offsets::{Layout, OB_REF_SHARED, OB_TYPE, ONE_SHARED_REFERENCE, SHARED_FLAGS};
 use crate::ring::{Pool, Ring, Sample};
@@ -84,8 +90,14 @@ pub struct State {
 
 static STATE: OnceLock<State> = OnceLock::new();
 
-/// The address that runs the hooked function as it was. The fast path jumps through it.
+/// The address that goes on with the hooked function from where the patch left it.
+/// The fast path jumps through it.
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+
+/// The address that runs the hooked function as it was, from the top: what [`sample`]
+/// calls. It differs from [`ORIGINAL`] only where the patch sits past an instruction
+/// that a fresh call has to run again (aarch64's `paciasp`).
+static CALL: AtomicUsize = AtomicUsize::new(0);
 
 /// Whether sampled calls are recorded. Off before start, after stop, and in a forked
 /// child.
@@ -99,6 +111,7 @@ static WITHOUT_RING: AtomicU64 = AtomicU64::new(0);
 /// reads it (DESIGN.md §4.4).
 static PIN_ANY: AtomicBool = AtomicBool::new(false);
 
+#[cfg(target_arch = "x86_64")]
 global_asm!(
     r#"
     .pushsection .tbss.stinter_thread_slot,"awT",@nobits
@@ -205,6 +218,131 @@ stinter_thread_slot_address:
     sample = sym sample,
 );
 
+// The thread slot is aligned to 16 bytes here, not to a cache line as on x86-64. The
+// hook reaches it at a fixed offset from the thread pointer, so the dynamic loader has to
+// fit this library's thread-local block into the space it set aside at startup, and
+// glibc on aarch64 refuses a block aligned beyond its own thread control block's
+// alignment: with 64, loading the tap fails with "cannot allocate memory in static TLS
+// block". 16 is the alignment the aarch64 thread-local ABI itself uses. The fast path
+// touches only the first word, which no alignment of 8 or more can split across lines.
+#[cfg(target_arch = "aarch64")]
+global_asm!(
+    r#"
+    .pushsection .tbss.stinter_thread_slot,"awT",%nobits
+    .p2align 4
+    .type stinter_thread_slot,%object
+    .size stinter_thread_slot,64
+stinter_thread_slot:
+    .zero 64
+    .popsection
+
+    .pushsection .text.stinter_hook,"ax",%progbits
+    .p2align 4
+    .globl stinter_hook
+    .hidden stinter_hook
+    .type stinter_hook,%function
+stinter_hook:
+    // Fast path. x16 and x17 are the two registers code between a call and its
+    // function may use, and no caller keeps the flags across a call.
+    hint #34                            // bti c: a landing pad, where one is needed
+    mrs x16, tpidr_el0
+    adrp x17, :gottprel:stinter_thread_slot
+    ldr x17, [x17, :gottprel_lo12:stinter_thread_slot]
+    add x16, x16, x17
+    ldr x17, [x16]
+    subs x17, x17, #1
+    str x17, [x16]
+    b.ls 2f                             // the countdown was 0 or has reached 0: sample
+    adrp x16, {original}
+    ldr x16, [x16, :lo12:{original}]
+    br x16                              // otherwise: the function as it was
+2:
+    // Sampled path. 16 bytes for the frame, 144 for x0 to x15 and x18, and 512 for
+    // the vector registers keep sp on a 16-byte boundary.
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    sub sp, sp, #656
+    stp x0, x1, [sp]
+    stp x2, x3, [sp, #16]
+    stp x4, x5, [sp, #32]
+    stp x6, x7, [sp, #48]
+    stp x8, x9, [sp, #64]
+    stp x10, x11, [sp, #80]
+    stp x12, x13, [sp, #96]
+    stp x14, x15, [sp, #112]
+    str x18, [sp, #128]
+    stp q0, q1, [sp, #144]
+    stp q2, q3, [sp, #176]
+    stp q4, q5, [sp, #208]
+    stp q6, q7, [sp, #240]
+    stp q8, q9, [sp, #272]
+    stp q10, q11, [sp, #304]
+    stp q12, q13, [sp, #336]
+    stp q14, q15, [sp, #368]
+    stp q16, q17, [sp, #400]
+    stp q18, q19, [sp, #432]
+    stp q20, q21, [sp, #464]
+    stp q22, q23, [sp, #496]
+    stp q24, q25, [sp, #528]
+    stp q26, q27, [sp, #560]
+    stp q28, q29, [sp, #592]
+    stp q30, q31, [sp, #624]
+    // x0 still holds the object. The second argument is the return address of the
+    // hooked function's caller: x30, without the signature a `paciasp` left in place
+    // at the function's entry has put on it. The signed one is already saved.
+    hint #7                             // xpaclri: a no-op where nothing is signed
+    mov x1, x30
+    bl {sample}
+    ldp q0, q1, [sp, #144]
+    ldp q2, q3, [sp, #176]
+    ldp q4, q5, [sp, #208]
+    ldp q6, q7, [sp, #240]
+    ldp q8, q9, [sp, #272]
+    ldp q10, q11, [sp, #304]
+    ldp q12, q13, [sp, #336]
+    ldp q14, q15, [sp, #368]
+    ldp q16, q17, [sp, #400]
+    ldp q18, q19, [sp, #432]
+    ldp q20, q21, [sp, #464]
+    ldp q22, q23, [sp, #496]
+    ldp q24, q25, [sp, #528]
+    ldp q26, q27, [sp, #560]
+    ldp q28, q29, [sp, #592]
+    ldp q30, q31, [sp, #624]
+    ldr x1, [sp, #8]                    // not x0: it carries the result
+    ldp x2, x3, [sp, #16]
+    ldp x4, x5, [sp, #32]
+    ldp x6, x7, [sp, #48]
+    ldp x8, x9, [sp, #64]
+    ldp x10, x11, [sp, #80]
+    ldp x12, x13, [sp, #96]
+    ldp x14, x15, [sp, #112]
+    ldr x18, [sp, #128]
+    add sp, sp, #656
+    ldp x29, x30, [sp], #16
+    // `sample` already ran the original function and handed back what it returned,
+    // so go straight back to the caller, whose address may still carry a signature.
+    hint #7                             // xpaclri
+    ret
+    .size stinter_hook, . - stinter_hook
+
+    .p2align 4
+    .globl stinter_thread_slot_address
+    .hidden stinter_thread_slot_address
+    .type stinter_thread_slot_address,%function
+stinter_thread_slot_address:
+    mrs x0, tpidr_el0
+    adrp x1, :gottprel:stinter_thread_slot
+    ldr x1, [x1, :gottprel_lo12:stinter_thread_slot]
+    add x0, x0, x1
+    ret
+    .size stinter_thread_slot_address, . - stinter_thread_slot_address
+    .popsection
+    "#,
+    original = sym ORIGINAL,
+    sample = sym sample,
+);
+
 unsafe extern "C" {
     /// The hook's entry point. Only ever jumped to from the patched function, never
     /// called from Rust.
@@ -217,8 +355,7 @@ unsafe extern "C" {
 /// One step of xorshift64*, seeded on first use from the thread id and the clock.
 fn next_random(slot: &mut ThreadSlot) -> u64 {
     if slot.random == 0 {
-        // SAFETY: reading the time stamp counter has no preconditions.
-        slot.random = (unsafe { _rdtsc() } ^ (u64::from(slot.tid) << 32)) | 1;
+        slot.random = (ticks() ^ (u64::from(slot.tid) << 32)) | 1;
     }
     slot.random ^= slot.random >> 12;
     slot.random ^= slot.random << 25;
@@ -305,16 +442,16 @@ fn current_frame(state: &State) -> (u64, u64) {
 /// Reached only from the assembly above, with every register saved. `object` is the
 /// function's argument and `caller` is the return address of whoever called it.
 ///
-/// Returns whatever the original function left in `rax`, which the assembly passes on
-/// to the caller. `_Py_DecRefShared` returns nothing, so there it is noise nobody reads.
+/// Returns whatever the original function left in its result register, which the
+/// assembly passes on to the caller. `_Py_DecRefShared` returns nothing, so there it is noise nobody reads.
 extern "C" fn sample(object: *mut u8, caller: usize) -> u64 {
     // SAFETY: the address is this thread's own slot in static thread-local storage,
     // 64 zero-initialised bytes that only this thread and this function ever touch.
     let slot = unsafe { &mut *stinter_thread_slot_address().cast::<ThreadSlot>() };
-    // SAFETY: the patch that leads here is written only after ORIGINAL is set to the
+    // SAFETY: the patch that leads here is written only after CALL is set to the
     // address of the function's displaced entry, which takes the same one argument.
     let original: extern "C" fn(*mut u8) -> u64 =
-        unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Relaxed)) };
+        unsafe { std::mem::transmute(CALL.load(Ordering::Relaxed)) };
 
     let state = match STATE.get() {
         Some(state) if ACTIVE.load(Ordering::Relaxed) && slot.busy == 0 => state,
@@ -337,8 +474,7 @@ extern "C" fn sample(object: *mut u8, caller: usize) -> u64 {
             .map_or(std::ptr::null(), std::ptr::from_ref);
     }
 
-    // SAFETY: reading the time stamp counter has no preconditions.
-    let entered = unsafe { _rdtsc() };
+    let entered = ticks();
     // SAFETY: the caller is about to drop a reference to `object`, so it is alive now,
     // before the real function runs; its type pointer is a word at a fixed offset in
     // the header. The value is recorded as a number and never followed.
@@ -363,11 +499,9 @@ extern "C" fn sample(object: *mut u8, caller: usize) -> u64 {
         }
     }
 
-    // SAFETY: as above, reading the time stamp counter has no preconditions.
-    let before = unsafe { _rdtsc() };
+    let before = ticks();
     let result = original(object);
-    // SAFETY: as above.
-    let after = unsafe { _rdtsc() };
+    let after = ticks();
 
     // SAFETY: a non-null ring pointer came from this state's pool, which lives for the
     // rest of the process, and this thread claimed it, so it is the ring's one producer.
@@ -419,22 +553,28 @@ pub fn countdowns(rate: u32) -> Box<[u32; COUNTDOWNS]> {
 
 /// Gives the hook what the sampled path needs and where the original function is.
 ///
+/// `resume` is where a call that has reached the patch goes on
+/// ([`Prepared::original`](crate::patch::install::Prepared::original)), and `call` is
+/// where a fresh call of the function starts
+/// ([`Prepared::call`](crate::patch::install::Prepared::call)).
+///
 /// This can be done once per process. Call it after the patch is prepared and before
-/// it is committed, so the first hooked call already finds both.
+/// it is committed, so the first hooked call already finds everything.
 ///
 /// # Errors
 ///
 /// Hands the state back if the hook was already armed.
-pub fn arm(state: State, original: usize) -> Result<(), Box<State>> {
+pub fn arm(state: State, resume: usize, call: usize) -> Result<(), Box<State>> {
     STATE.set(state).map_err(Box::new)?;
-    ORIGINAL.store(original, Ordering::SeqCst);
+    CALL.store(call, Ordering::SeqCst);
+    ORIGINAL.store(resume, Ordering::SeqCst);
     Ok(())
 }
 
 /// The hooked function as it was before the patch, or `None` before [`arm`].
 #[must_use]
 pub fn original() -> Option<extern "C" fn(*mut u8) -> u64> {
-    let address = ORIGINAL.load(Ordering::SeqCst);
+    let address = CALL.load(Ordering::SeqCst);
     // SAFETY: a non-zero address was stored by `arm`: the function's displaced entry,
     // which takes the same one argument the function does.
     (address != 0)
@@ -510,11 +650,35 @@ mod tests {
 
     /// Builds, in its own executable page, a function with CPython 3.15.2's
     /// `_Py_DecRefShared` entry that returns what those instructions computed.
+    #[cfg(target_arch = "x86_64")]
     fn build_function() -> (usize, usize) {
         // mov rax, [rdi+0x10] ; lea rcx, [rax-4] ; lea rax, [rax+rcx*2] ; ret
-        const CODE: [u8; 13] = [
+        build(&[
             0x48, 0x8b, 0x47, 0x10, 0x48, 0x8d, 0x48, 0xfc, 0x48, 0x8d, 0x04, 0x48, 0xc3,
+        ])
+    }
+
+    /// Builds, in its own executable page, a function that computes what the x86-64
+    /// stand-in does, built the way a distribution builds CPython: it signs its return
+    /// address on the way in and checks it on the way out.
+    #[cfg(target_arch = "aarch64")]
+    fn build_function() -> (usize, usize) {
+        // paciasp ; stp x29, x30, [sp, #-16]! ; ldr x8, [x0, #16] ; sub x9, x8, #4 ;
+        // add x0, x8, x9, lsl #1 ; ldp x29, x30, [sp], #16 ; autiasp ; ret
+        let words: [u32; 8] = [
+            0xd503_233f,
+            0xa9bf_7bfd,
+            0xf940_0808,
+            0xd100_1109,
+            0x8b09_0500,
+            0xa8c1_7bfd,
+            0xd503_23bf,
+            0xd65f_03c0,
         ];
+        build(&words.map(u32::to_le_bytes).concat())
+    }
+
+    fn build(code: &[u8]) -> (usize, usize) {
         // SAFETY: a fresh anonymous mapping, checked, written within its bounds, then
         // made executable. It is never unmapped: the test process ends first.
         unsafe {
@@ -527,12 +691,12 @@ mod tests {
                 0,
             );
             assert_ne!(memory, libc::MAP_FAILED);
-            ptr::copy_nonoverlapping(CODE.as_ptr(), memory.cast(), CODE.len());
+            ptr::copy_nonoverlapping(code.as_ptr(), memory.cast(), code.len());
             assert_eq!(
                 libc::mprotect(memory, 4096, libc::PROT_READ | libc::PROT_EXEC),
                 0
             );
-            (memory as usize, CODE.len())
+            (memory as usize, code.len())
         }
     }
 
@@ -566,7 +730,7 @@ mod tests {
             pool: Pool::new(8, 1 << 16).unwrap(),
             countdowns: countdowns(RATE),
         };
-        arm(state, prepared.original()).unwrap();
+        arm(state, prepared.original(), prepared.call()).unwrap();
         let state = super::state().unwrap();
         // SAFETY: nothing calls the function yet, and it sits in its own page.
         let _patch = unsafe { prepared.commit() }.unwrap();

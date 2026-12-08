@@ -465,6 +465,32 @@ def test_a_share_is_rounded_down_never_up(part: float, text: str) -> None:
     assert report.at_least(part) == text
 
 
+@pytest.mark.parametrize(
+    ("count", "text"),
+    [
+        (21, "21"),
+        (1234, "1,234"),
+        (24.0, "24"),
+        (400.4, "400"),
+        (9.96, "10"),
+        (2.44, "2.4"),
+        (0.31, "0.31"),
+        (0.042, "0.042"),
+        (0, "0"),
+    ],
+)
+def test_ticks_are_whole_until_they_are_too_few_to_be(count: float, text: str) -> None:
+    assert report.ticks(count) == text
+
+
+def test_a_coarse_counters_baseline_is_a_fraction_of_a_tick() -> None:
+    coarse = findings.Baseline(uncontended=0.31, timer=0.04, cpu_ticks=9_000_000, rate=64)
+    brief = replace(PARTIAL, cycles=round(PARTIAL.samples * 2.44))
+    assert report.cost(brief, coarse)[1] == (
+        "              (2.4 ticks per drop on average; 0.31 when uncontended on this machine)"
+    )
+
+
 def test_the_cost_lines_carry_the_runs_own_calibration() -> None:
     slow = findings.Baseline(uncontended=1234, timer=16, cpu_ticks=9_000_000_000, rate=64)
     assert report.cost(PARTIAL, slow) == [

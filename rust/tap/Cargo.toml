@@ -19,6 +19,11 @@ crate-type = ["cdylib", "rlib"]
 # It is off by default so `cargo test` needs no Python to link against, and so the code
 # that runs on a profiled thread compiles without PyO3 at all (DESIGN.md §5).
 extension = ["dep:pyo3"]
+# Only for running the tests under qemu-user, which keeps one helper thread of its own in
+# the process it emulates. With it the tap leaves that thread out when it checks that the
+# process has a single thread. Never part of a published wheel: on a real machine a second
+# thread is a second thread, and the tap refuses (DESIGN.md §6.7).
+emulated = []
 
 [dependencies]
 pyo3 = { workspace = true, optional = true }

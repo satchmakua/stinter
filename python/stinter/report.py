@@ -348,6 +348,22 @@ def at_least(part: float) -> str:
     return f"{math.floor(percent * 10) / 10:g}%"
 
 
+def ticks(count: float) -> str:
+    """Write a number of ticks.
+
+    Args:
+        count: The ticks: a median, which is whole, or a mean.
+
+    Returns:
+        The count as a whole number from 10 up and wherever it is whole already. Under
+        10 a mean keeps two figures, because where the counter is coarse an uncontended
+        drop is a fraction of a tick.
+    """
+    if count >= 10 or count == round(count):
+        return f"{round(count):,}"
+    return f"{count:.2g}"
+
+
 def cost(found: Sampled, baseline: Baseline) -> list[str]:
     """Write an object's Cost lines.
 
@@ -362,8 +378,8 @@ def cost(found: Sampled, baseline: Baseline) -> list[str]:
     return [
         f"  Cost        at least {at_least(share(found, baseline))} of the threads' CPU time "
         "goes to dropping references to it",
-        f"              ({round(mean_ticks(found)):,} ticks per drop on average; "
-        f"{baseline.uncontended:,} when uncontended on this machine)",
+        f"              ({ticks(mean_ticks(found))} ticks per drop on average; "
+        f"{ticks(baseline.uncontended)} when uncontended on this machine)",
     ]
 
 

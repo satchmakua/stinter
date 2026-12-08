@@ -396,6 +396,25 @@ class _Part:
             raise NotAReport(f"{self._path(key)} should be a number")
         return float(value)
 
+    def ticks(self, key: str) -> float:
+        """Read a calibrated number of ticks as it was written.
+
+        Args:
+            key: The key.
+
+        Returns:
+            The number: whole where the run took a median and a fraction where it took
+            a mean. A whole number stays one, so the report writes out as it was read.
+
+        Raises:
+            NotAReport: The key is missing or holds something else, true and false
+                included.
+        """
+        value = self._get(key)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise NotAReport(f"{self._path(key)} should be a number")
+        return value
+
     def flag(self, key: str) -> bool:
         """Read true or false.
 
@@ -656,8 +675,8 @@ def parse(document: object) -> tuple[RunFacts, Verdict]:
             min_share=bars.number("min_share"),
         ),
         baseline=Baseline(
-            uncontended=calibration.whole("uncontended_cycles"),
-            timer=calibration.whole("timer_cycles"),
+            uncontended=calibration.ticks("uncontended_cycles"),
+            timer=calibration.ticks("timer_cycles"),
             cpu_ticks=calibration.number("cpu_ticks"),
             rate=facts.rate,
             ticks_per_second=calibration.number("ticks_per_second"),
