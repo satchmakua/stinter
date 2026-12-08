@@ -114,12 +114,13 @@ jobs:
           ls "$RUNNER_TEMP/pythons"
 
       # In the clean container: a fresh venv, `pip install` of the wheel alone, `doctor`,
-      # then `stinter run` on the first reproducer three times. The report is printed
-      # each time. The step fails if a wheel doesn't install, `doctor` refuses, a run
-      # fails, or the tap never sees the reproducer's shared object. Whether that object
-      # passes the cost thresholds depends on the runner, so that is printed, not
-      # required. The x86-64 build of 3.14 drops that reference inline, where the tap
-      # can't see it (DESIGN.md §9): there the runs must only work.
+      # then `stinter run` on the first reproducer, three times at 8 threads and three at
+      # one thread per processor. The report is printed each time. The step fails if a
+      # wheel doesn't install, `doctor` refuses, a run fails, or the tap never sees the
+      # reproducer's shared object. Whether that object passes the cost thresholds
+      # depends on the runner (on two processors, eight threads mostly wait their turn),
+      # so that is printed, not required. The x86-64 build of 3.14 drops that reference
+      # inline, where the tap can't see it (DESIGN.md §9): there the runs must only work.
       - name: Install each wheel with pip in a clean container and run it
         run: |
           mkdir "$RUNNER_TEMP/check"
@@ -136,9 +137,12 @@ jobs:
           cd /tmp
           python -m stinter --version
           python -m stinter doctor
-          for attempt in 1 2 3; do
-            python -m stinter run --all --out "/tmp/r1-$attempt.json" -- \
-              python /bench/r1_partial.py shared 2 8
+          processors=$(python -c "import os; print(max(2, os.process_cpu_count() or 2))")
+          for threads in 8 "$processors"; do
+            for attempt in 1 2 3; do
+              python -m stinter run --all --out "/tmp/r1-$threads-$attempt.json" -- \
+                python /bench/r1_partial.py shared 2 "$threads"
+            done
           done
           python /check/named.py "$EXPECT" /tmp/r1-*.json
           SH
@@ -147,16 +151,19 @@ jobs:
           import sys
 
           expect, files = sys.argv[1], sys.argv[2:]
-          seen = findings = 0
-          for number, file in enumerate(files, start=1):
+          seen = 0
+          findings: dict[str, list[bool]] = {}
+          for file in files:
               with open(file) as saved:
                   document = json.load(saved)
+              threads = document["run"]["command"][-1]
+              findings.setdefault(threads, []).append(False)
               said = "SHARED was not sampled"
               for kind in ("findings", "uncontended"):
                   for found in document[kind]:
                       if any(holder["name"] == "SHARED" for holder in found["holders"]):
                           seen += 1
-                          findings += kind == "findings"
+                          findings[threads][-1] = kind == "findings"
                           ratio, share = found["cost_ratio"], found["cost_share"]
                           said = (
                               f"SHARED is {'a finding' if kind == 'findings' else 'under the thresholds'}:"
@@ -166,10 +173,11 @@ jobs:
                           )
               calibration = document["calibration"]
               print(
-                  f"R1 run {number}: {said} (uncontended"
+                  f"R1, {threads} threads: {said} (uncontended"
                   f" {calibration['uncontended_cycles']}, timer {calibration['timer_cycles']})"
               )
-          print(f"R1: SHARED named as a finding in {findings} of {len(files)} runs")
+          for threads, runs in findings.items():
+              print(f"R1, {threads} threads: SHARED is a finding in {sum(runs)} of {len(runs)} runs")
           if expect == "seen" and not seen:
               sys.exit("The tap never saw SHARED: this wheel does not work here.")
           PY
