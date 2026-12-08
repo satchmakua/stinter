@@ -4,7 +4,7 @@ from dataclasses import replace
 
 import pytest
 
-from stinter.interpreter import GIL_REFUSAL, Interpreter, current, refusal
+from stinter.interpreter import DEBUG_REFUSAL, GIL_REFUSAL, Interpreter, current, refusal
 
 SUPPORTED = Interpreter(
     implementation="CPython",
@@ -75,3 +75,12 @@ def test_current_describes_the_interpreter_running_the_tests() -> None:
     interpreter = current()
     assert interpreter.implementation == "CPython"
     assert interpreter.version_text.startswith(f"{interpreter.version[0]}.{interpreter.version[1]}")
+
+
+def test_a_debug_build_is_refused_after_everything_more_basic() -> None:
+    debug = replace(SUPPORTED, ref_debug=True)
+    assert refusal(debug) == DEBUG_REFUSAL
+    assert "_Py_DecRefSharedDebug" in DEBUG_REFUSAL
+    assert "debug build" in debug.describe()
+    # A debug build with the GIL is told about the GIL: that is the first thing to fix.
+    assert refusal(replace(debug, free_threaded=False, gil_enabled=True)) == GIL_REFUSAL

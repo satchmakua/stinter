@@ -15,7 +15,13 @@
 //! No memory is ever writable and executable at once (DESIGN.md §6.7): the nearby page
 //! is written, then made read-and-execute; the function's page is made read-and-write
 //! for the few instructions it takes to write the jump, then read-and-execute again.
+//!
+//! Some systems refuse that last step: once a page of a program's code has been written
+//! to, a security policy won't let it run again. Finding that out on the function's own
+//! page would leave the interpreter with a page it can't execute, so [`code_pages`]
+//! tries the same three steps first on a private copy of the page that nothing runs.
 
+use std::ffi::CString;
 use std::fs;
 use std::mem::MaybeUninit;
 use std::ptr;
@@ -211,6 +217,44 @@ pub struct Prepared {
     page: *mut u8,
 }
 
+/// A patch as it would be written: what [`Prepared::planned`] reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    /// The address of the first byte the patch replaces.
+    pub at: usize,
+    /// The bytes there now.
+    pub replaced: Vec<u8>,
+    /// The jump that would take their place.
+    pub jump: Vec<u8>,
+    /// The nearby page the jump leads to.
+    pub page: usize,
+}
+
+/// What the system said when a page of code was changed and made runnable again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodePages {
+    /// A private copy of the page was made writable, written to, and made executable
+    /// again, which is what the patch does to the function's own page.
+    Changeable,
+    /// The system refused a step, so the patch must not be tried.
+    Refused {
+        /// Which step, to finish "making a page of code ...".
+        step: &'static str,
+        /// The `errno` the system gave.
+        errno: i32,
+    },
+    /// It couldn't be tried: the code isn't backed by a file that can be opened and
+    /// mapped again (it was deleted or replaced since the program started, say).
+    Unknown,
+}
+
+/// The file a page of code is mapped from, and where in the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Backing {
+    path: CString,
+    offset: u64,
+}
+
 /// A patch that is in place.
 #[derive(Debug)]
 pub struct Patch {
@@ -256,6 +300,115 @@ fn is_plain_code(address: usize) -> bool {
         };
         (start..end).contains(&address) && permissions.starts_with("r-x")
     })
+}
+
+/// Finds the file behind the page of code that holds `address` in one line of
+/// `/proc/self/maps`, if that line maps it from a file that is still there.
+fn backing_in(line: &str, address: usize, page: usize) -> Option<Backing> {
+    let mut fields = line.splitn(6, ' ');
+    let (range, _permissions, offset, _device, _inode, path) = (
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?,
+        fields.next()?.trim_start(),
+    );
+    let (start, end) = range.split_once('-')?;
+    let start = usize::from_str_radix(start, 16).ok()?;
+    let end = usize::from_str_radix(end, 16).ok()?;
+    if !(start..end).contains(&address) {
+        return None;
+    }
+    // A mapping with no file has a name in brackets or none; a file that was removed or
+    // replaced has " (deleted)" after its old name.
+    if !path.starts_with('/') || path.ends_with(" (deleted)") {
+        return None;
+    }
+    let offset = u64::from_str_radix(offset, 16).ok()?;
+    let into = (address & !(page - 1)) - start;
+    Some(Backing {
+        path: CString::new(path).ok()?,
+        offset: offset + into as u64,
+    })
+}
+
+/// The file the page of code at `address` is mapped from, and where in it the page
+/// starts. None when the code has no file behind it that can be opened again.
+#[must_use]
+pub fn backing(address: usize) -> Option<Backing> {
+    let maps = fs::read_to_string("/proc/self/maps").ok()?;
+    let page = page_size();
+    maps.lines()
+        .find_map(|line| backing_in(line, address, page))
+}
+
+/// Does to a private copy of a page of code what a patch does to the page itself: makes
+/// it writable, writes to it, and makes it executable again.
+///
+/// The copy is a second mapping of the same page of the same file. Nothing runs from
+/// it, and it is unmapped before this returns. It makes system calls and nothing else.
+#[must_use]
+pub fn try_change(backing: &Backing) -> CodePages {
+    let size = page_size();
+    let Ok(offset) = libc::off_t::try_from(backing.offset) else {
+        return CodePages::Unknown;
+    };
+    // SAFETY: the path is a C string that outlives the call.
+    let file = unsafe { libc::open(backing.path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if file < 0 {
+        return CodePages::Unknown;
+    }
+    // SAFETY: a new private mapping at an address the kernel picks; the result is
+    // checked before use. The file is closed straight after: the mapping keeps it.
+    let copy = unsafe {
+        let copy = libc::mmap(
+            ptr::null_mut(),
+            size,
+            libc::PROT_READ | libc::PROT_EXEC,
+            libc::MAP_PRIVATE,
+            file,
+            offset,
+        );
+        libc::close(file);
+        copy
+    };
+    if copy == libc::MAP_FAILED {
+        return CodePages::Unknown;
+    }
+    let attempt = || {
+        // SAFETY: `copy` is the one-page mapping made above. Nothing executes it and
+        // nothing else knows its address. It is readable throughout, and writable
+        // between the first and second calls, which is when it is written.
+        unsafe {
+            if libc::mprotect(copy, size, libc::PROT_READ | libc::PROT_WRITE) != 0 {
+                return CodePages::Refused {
+                    step: "writable",
+                    errno: errno(),
+                };
+            }
+            let first = copy.cast::<u8>();
+            first.write_volatile(first.read_volatile());
+            if libc::mprotect(copy, size, libc::PROT_READ | libc::PROT_EXEC) != 0 {
+                return CodePages::Refused {
+                    step: "executable again after writing to it",
+                    errno: errno(),
+                };
+            }
+        }
+        CodePages::Changeable
+    };
+    let outcome = attempt();
+    // SAFETY: `copy` is the mapping made above and nothing points into it.
+    unsafe { libc::munmap(copy, size) };
+    outcome
+}
+
+/// Whether this system lets the page of code at `address` be changed and run again,
+/// found out on a private copy of it (see [`try_change`]).
+#[must_use]
+pub fn code_pages(address: usize) -> CodePages {
+    backing(address).map_or(CodePages::Unknown, |backing| try_change(&backing))
 }
 
 /// Maps one fresh, writable page within [`NEARBY`] of `target`, below it if possible.
@@ -408,13 +561,41 @@ impl Prepared {
         self.page as usize + GATE_LEN
     }
 
+    /// The patch as [`commit`](Self::commit) would write it. Nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// [`Refusal::OutOfReach`] if the nearby page is too far for the jump, which
+    /// [`new`](Self::new) picking the page rules out.
+    pub fn planned(&self) -> Result<Planned, Refusal> {
+        let jump = arch::jump(self.target as u64, self.page as u64)?;
+        // SAFETY: `len` bytes at the target were readable when `new` decoded them, and
+        // the function's code stays mapped for the life of the process.
+        let replaced = unsafe { std::slice::from_raw_parts(self.target, self.len) }.to_vec();
+        Ok(Planned {
+            at: self.target as usize,
+            replaced,
+            jump: jump[..self.len].to_vec(),
+            page: self.page as usize,
+        })
+    }
+
+    /// Gives the nearby page back without writing the jump. The function was never
+    /// touched, so nothing can be inside the page.
+    pub fn discard(self) {
+        // SAFETY: the page is the mapping `new` made; no jump to it was ever written,
+        // and the addresses `original` and `call` gave die with `self`.
+        unsafe { libc::munmap(self.page.cast(), page_size()) };
+    }
+
     /// Writes the jump. From here on every call to the function reaches the hook.
     ///
     /// # Errors
     ///
     /// [`Refusal::Protect`] if the system won't let the function's page be changed. If
     /// that happens on the way *back* to executable, the page is left unusable and the
-    /// process can't go on calling the function.
+    /// process can't go on calling the function; [`code_pages`] finds that out first,
+    /// on a copy.
     ///
     /// # Safety
     ///
@@ -593,6 +774,107 @@ mod tests {
         // SAFETY: the bytes are readable; they are on the stack, which isn't code.
         let refused = unsafe { Prepared::new(data.as_ptr() as usize, data.len(), 0x1000) };
         assert_eq!(refused.err(), Some(Refusal::NotCode));
+    }
+
+    #[test]
+    fn a_patch_can_be_worked_out_and_thrown_away() {
+        let (function, len) = build_function();
+        // SAFETY: `function` is a complete function of `len` bytes.
+        let prepared =
+            unsafe { Prepared::new(function, len, counting_hook as *const () as usize) }.unwrap();
+        let planned = prepared.planned().unwrap();
+        assert!((function..function + ENTRY_BYTES).contains(&planned.at));
+        assert_eq!(planned.replaced.len(), planned.jump.len());
+        assert_ne!(planned.replaced, planned.jump);
+        assert!(planned.page.abs_diff(function) < NEARBY);
+        assert!(is_plain_code(planned.page));
+        prepared.discard();
+        // SAFETY: the function's page is mapped and readable.
+        let after = unsafe { std::slice::from_raw_parts(function as *const u8, CODE.len()) };
+        assert_eq!(after, CODE, "working a patch out must not write it");
+        assert!(
+            !is_plain_code(planned.page),
+            "the nearby page was given back"
+        );
+    }
+
+    #[test]
+    fn the_file_behind_a_page_of_code_is_read_from_its_line_of_the_map() {
+        let line = "7f3a10200000-7f3a10600000 r-xp 001ff000 08:20 4242     /opt/py/lib/libpython3.15t.so.1.0";
+        let found = backing_in(line, 0x7f3a_1020_3456, 4096).unwrap();
+        assert_eq!(
+            found.path.to_str().unwrap(),
+            "/opt/py/lib/libpython3.15t.so.1.0"
+        );
+        assert_eq!(found.offset, 0x1ff000 + 0x3000);
+        assert_eq!(
+            backing_in(line, 0x7f3a_1060_0000, 4096),
+            None,
+            "past the end"
+        );
+
+        let spaced = "5000-9000 r-xp 00000000 08:20 7   /home/a user/bin/python3.15t";
+        let found = backing_in(spaced, 0x5000, 4096).unwrap();
+        assert_eq!(found.path.to_str().unwrap(), "/home/a user/bin/python3.15t");
+
+        for gone in [
+            "5000-9000 r-xp 00000000 08:20 7   /usr/bin/python3.15t (deleted)",
+            "5000-9000 r-xp 00000000 00:00 0   [vdso]",
+            "5000-9000 r-xp 00000000 00:00 0 ",
+            "5000-9000 r-xp 00000000 00:00 0",
+        ] {
+            assert_eq!(backing_in(gone, 0x5000, 4096), None, "{gone}");
+        }
+    }
+
+    #[test]
+    fn a_copy_of_this_programs_own_code_can_be_changed_and_run_again() {
+        assert_eq!(
+            code_pages(page_size as *const () as usize),
+            CodePages::Changeable
+        );
+    }
+
+    /// The system's own switch for "no page may become executable" (`PR_SET_MDWE`,
+    /// Linux 6.3), turned on in a child process so the rest of the tests keep theirs.
+    /// The child makes system calls only, then exits with what it found.
+    #[test]
+    fn a_system_that_forbids_it_is_found_out_on_the_copy() {
+        const PR_SET_MDWE: libc::c_int = 65;
+        const PR_MDWE_REFUSE_EXEC_GAIN: libc::c_ulong = 1;
+        const UNSUPPORTED: i32 = 77;
+
+        let backing = backing(page_size as *const () as usize).expect("the test binary is a file");
+        // SAFETY: the child calls prctl, the system calls in `try_change`, and `_exit`,
+        // none of which need anything another thread of the parent could have held.
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork failed");
+        if child == 0 {
+            // SAFETY: plain system calls on this process alone; `_exit` never returns.
+            unsafe {
+                if libc::prctl(PR_SET_MDWE, PR_MDWE_REFUSE_EXEC_GAIN, 0, 0, 0) != 0 {
+                    libc::_exit(UNSUPPORTED);
+                }
+                let code = match try_change(&backing) {
+                    CodePages::Refused { errno, .. } if errno == libc::EACCES => 0,
+                    CodePages::Refused { .. } => 1,
+                    CodePages::Changeable => 2,
+                    CodePages::Unknown => 3,
+                };
+                libc::_exit(code);
+            }
+        }
+        let mut status = 0;
+        // SAFETY: `child` is this process's own child and `status` is valid to write.
+        unsafe { libc::waitpid(child, &raw mut status, 0) };
+        assert!(libc::WIFEXITED(status), "the child was killed: {status:#x}");
+        match libc::WEXITSTATUS(status) {
+            0 => {}
+            UNSUPPORTED => println!("skipped: this kernel has no PR_SET_MDWE"),
+            1 => panic!("refused, but not with EACCES"),
+            2 => panic!("the change went through with executable gains forbidden"),
+            other => panic!("the copy couldn't be tried (exit {other})"),
+        }
     }
 
     #[test]

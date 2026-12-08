@@ -85,8 +85,9 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
    uv run python -m stinter doctor
    ```
 
-   It prints the interpreter, the platform, and the address and first bytes of the two
-   interpreter functions Stinter needs, then ends with `Ready.` and exit status 0:
+   It prints the interpreter, the platform, the address and first bytes of the two
+   interpreter functions Stinter needs, and what the tap found when it worked the patch out
+   without writing it, then ends with `Ready.` and exit status 0:
 
    ```text
    Stinter 0.0.1 doctor
@@ -97,11 +98,28 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
                   starts 48 8b 47 10 48 8d 48 fc 48 83 f8 02 0f 92 c2 0f 82 2b d6 38
      Symbol       _Py_SetImmortal at 0xdf5880
                   starts 48 8b 47 18 f6 80 b9 00 00 00 40 75 24 8b 47 0c 83 f8 ff 74
+     Threads      1, which is what the patch needs
+     Patch        48 8b 47 10 48 8d 48 fc at 0x1801080 would become e9 7b ff de ff cc cc cc,
+                  a jump to a page at 0x15f1000. Worked out, not written.
+     Code pages   may be changed here (tried on a copy of the function's page)
+     Timer        2.40 GHz; the timing alone costs 23 ticks, an uncontended drop 23
+     Inline drops 9 functions drop shared references without calling _Py_DecRefShared:
+                  PyObject_ClearManagedDict, _Py_DecRefSharedIsDead, cleanup_worklist,
+                  dict_dealloc, gc_collect_main, list_dealloc, method_dealloc,
+                  subtype_dealloc, tuple_dealloc
 
-   Ready. Everything the tap hooks is here.
+   Ready. One blind spot: this build of the interpreter drops some shared references inline, in the functions named above, where the tap can't see them. An object dropped only there is missed, and one dropped there some of the time is counted low.
    ```
 
-   On an interpreter Stinter can't profile it says why, ends with `Not ready.` and exits 1.
+   The last lines are about the interpreter, not your program: the builds uv installs
+   carry a copy of the function Stinter hooks inside a few others (mostly the ones that
+   free a list, tuple or dict), and a reference dropped there isn't counted. That is one
+   reason a report's figures say "at least".
+
+   On an interpreter Stinter can't profile it says why, ends with `Not ready.` and exits 1:
+   a GIL or debug build, a thread started before Stinter, a function it can't patch, or a
+   system that forbids a program changing its own code. `stinter run --dry-run -- <command>`
+   prints the same and stops there, without patching or starting the command.
 
 3. Watch a program stop scaling. This runs the reproducer for CPython issue 159157 at 1, 2, 4, 8
    and 16 threads, five times each, and takes a little over a minute:

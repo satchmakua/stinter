@@ -1,6 +1,6 @@
 """Type stubs for the tap, the native extension built from ``rust/tap``."""
 
-from typing import Final, TypedDict
+from typing import Final, Literal, TypedDict
 
 MAX_ENTRY_BYTES: Final[int]
 """The most bytes `entry_bytes` will read."""
@@ -98,6 +98,78 @@ class Snapshot(TypedDict):
     cpu_seconds: float
     ticks_per_second: float
     objects: list[ObjectRow]
+
+class PlannedPatch(TypedDict):
+    """The patch as it would be written.
+
+    Attributes:
+        address: The first byte the patch replaces.
+        replaced: The bytes there now.
+        jump: The jump that would take their place.
+        page: The nearby page the jump leads to.
+    """
+
+    address: int
+    replaced: bytes
+    jump: bytes
+    page: int
+
+class Examination(TypedDict):
+    """What the tap found when it checked everything `start` checks and wrote nothing.
+
+    Attributes:
+        threads: The threads the process has now, or None when they can't be counted.
+            The patch needs exactly one.
+        problem: The first interpreter internal that is missing or not as expected,
+            or None.
+        patch: The patch, worked out and not written; None when it can't be.
+        patch_refusal: Why the function's entry can't be patched, or None.
+        code_pages: Whether the system lets a page of code be changed and run again,
+            tried on a private copy of the function's page: ``"changeable"``,
+            ``"refused"``, or ``"unknown"`` when no copy could be mapped.
+        code_pages_step: When refused, the step that failed, to finish "making a page
+            of code ...".
+        code_pages_errno: When refused, the ``errno`` the system gave.
+        ticks_per_second: How many ticks the counter makes in a second; 0 when the
+            function couldn't be found to time.
+        uncontended_cycles: The ticks an uncontended decrement takes, as `Snapshot`
+            has it.
+        timer_cycles: The ticks the timing alone takes.
+        calibration_calls: How many decrements were timed; 0 when none could be.
+        inline_copies: The functions of the interpreter's file, other than the hooked
+            one, that hold a copy of the decrement's loop, each with how many
+            compare-and-swaps in it have the shape; None when the file wasn't read.
+        inline_functions: How many functions were read.
+        inline_unread: Why the file wasn't read, or None.
+    """
+
+    threads: int | None
+    problem: str | None
+    patch: PlannedPatch | None
+    patch_refusal: str | None
+    code_pages: Literal["changeable", "refused", "unknown"]
+    code_pages_step: str | None
+    code_pages_errno: int | None
+    ticks_per_second: float
+    uncontended_cycles: float
+    timer_cycles: float
+    calibration_calls: int
+    inline_copies: list[tuple[str, int]] | None
+    inline_functions: int
+    inline_unread: str | None
+
+def examine() -> Examination:
+    """Check everything `start` checks and work the patch out, writing nothing.
+
+    The nearby page is built and unmapped again, and the function is never touched.
+
+    Returns:
+        What was found.
+
+    Raises:
+        RuntimeError: The tap has already been started in this process, so the
+            function is no longer as the interpreter built it.
+    """
 
 def function_at(address: int) -> str | None:
     """Name the C function whose machine code holds an address.

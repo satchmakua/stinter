@@ -31,6 +31,7 @@ pub mod hot;
 pub mod offsets;
 pub mod patch;
 pub mod ring;
+pub mod scan;
 pub mod symbols;
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 pub mod tap;
@@ -166,6 +167,106 @@ mod tap_module {
         // call returns, and no other thread can reach it.
         unsafe { crate::tap::start(rate, pin, probe.as_ptr().cast()) }
             .map_err(pyo3::exceptions::PyRuntimeError::new_err)
+    }
+
+    /// Checks everything `start` checks and works the patch out, writing nothing.
+    ///
+    /// Returns a dict: `threads` (the program's threads now, None if they can't be
+    /// counted); `problem` (the first interpreter internal that is missing or not as
+    /// expected, else None); `patch` (None, or a dict of `address`, `replaced`, `jump`
+    /// and `page`: the bytes the jump would replace and the nearby page it leads to);
+    /// `patch_refusal` (why the entry can't be patched, else None); `code_pages`
+    /// (`"changeable"`, `"refused"` or `"unknown"`, found on a private copy of the
+    /// function's page) with `code_pages_step` and `code_pages_errno` when refused; and
+    /// the timer: `ticks_per_second`, `uncontended_cycles`, `timer_cycles`,
+    /// `calibration_calls`, all 0 when the function couldn't be found to time; and the
+    /// look through the interpreter's file for copies of the decrement outside the
+    /// hooked function: `inline_copies` (a list of function name and how many
+    /// compare-and-swaps in it have the shape, or None when the file wasn't read),
+    /// `inline_functions` (how many functions were read) and `inline_unread` (why it
+    /// wasn't, else None). Raises `RuntimeError` when the tap has already been started.
+    /// See [`crate::tap::examine`].
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    #[pyfunction]
+    fn examine(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+        use crate::patch::install::CodePages;
+
+        let header = shared_count_is_where_expected(py);
+        let probe = PyList::empty(py);
+        // SAFETY: `probe` is a live object this thread holds a reference to until the
+        // call returns, and no other thread can reach it.
+        let found = unsafe { crate::tap::examine(probe.as_ptr().cast()) }
+            .map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
+        let result = PyDict::new(py);
+        result.set_item("threads", found.threads)?;
+        let problem = if header {
+            found.internals
+        } else {
+            Some(String::from(
+                "an object's shared reference count isn't where this interpreter's header \
+                 should have it",
+            ))
+        };
+        result.set_item("problem", problem)?;
+        let (patch, refusal) = match found.patch {
+            Some(Ok(planned)) => {
+                let patch = PyDict::new(py);
+                patch.set_item("address", planned.at)?;
+                patch.set_item("replaced", PyBytes::new(py, &planned.replaced))?;
+                patch.set_item("jump", PyBytes::new(py, &planned.jump))?;
+                patch.set_item("page", planned.page)?;
+                (Some(patch), None)
+            }
+            Some(Err(refusal)) => (None, Some(refusal)),
+            None => (None, None),
+        };
+        result.set_item("patch", patch)?;
+        result.set_item("patch_refusal", refusal)?;
+        let (word, step, errno) = match found.code_pages {
+            CodePages::Changeable => ("changeable", None, None),
+            CodePages::Refused { step, errno } => ("refused", Some(step), Some(errno)),
+            CodePages::Unknown => ("unknown", None, None),
+        };
+        result.set_item("code_pages", word)?;
+        result.set_item("code_pages_step", step)?;
+        result.set_item("code_pages_errno", errno)?;
+        let timer = found.timer;
+        result.set_item(
+            "ticks_per_second",
+            timer.map_or(0.0, |timer| timer.ticks_per_second),
+        )?;
+        set_ticks(
+            &result,
+            "uncontended_cycles",
+            timer.map_or(0.0, |timer| timer.calibration.uncontended),
+        )?;
+        set_ticks(
+            &result,
+            "timer_cycles",
+            timer.map_or(0.0, |timer| timer.calibration.timer),
+        )?;
+        result.set_item(
+            "calibration_calls",
+            timer.map_or(0, |timer| timer.calibration.calls),
+        )?;
+        match found.inline {
+            Ok(scan) => {
+                let copies: Vec<(String, usize)> = scan
+                    .copies
+                    .into_iter()
+                    .map(|copy| (copy.function, copy.sites))
+                    .collect();
+                result.set_item("inline_copies", copies)?;
+                result.set_item("inline_functions", scan.functions)?;
+                result.set_item("inline_unread", py.None())?;
+            }
+            Err(unread) => {
+                result.set_item("inline_copies", py.None())?;
+                result.set_item("inline_functions", 0)?;
+                result.set_item("inline_unread", unread.to_string())?;
+            }
+        }
+        Ok(result)
     }
 
     /// Returns the objects pinned since the last call, keyed by address.

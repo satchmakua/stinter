@@ -22,6 +22,17 @@ GIL_REFUSAL = (
 )
 """What a GIL build, or a free-threaded build with the GIL switched back on, is told."""
 
+DEBUG_REFUSAL = (
+    "This interpreter is a debug build, and a debug build drops shared references through "
+    "_Py_DecRefSharedDebug, not through the function Stinter hooks, so Stinter would see "
+    "almost none of them. Use a release build of the same version."
+)
+"""What a build that counts references for debugging (``--with-pydebug``) is told.
+
+There ``Py_DECREF`` calls ``_Py_DecRefSharedDebug`` with the file and line
+(https://github.com/python/cpython/blob/v3.15.2/Include/refcount.h#L342-L363).
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class Interpreter:
@@ -36,6 +47,8 @@ class Interpreter:
             it back on when an extension module asks for it.
         system: The operating system, such as ``Linux``.
         machine: The processor architecture, such as ``x86_64``.
+        ref_debug: True when the build counts every reference for debugging
+            (``Py_REF_DEBUG``, which ``--with-pydebug`` turns on).
     """
 
     implementation: str
@@ -45,6 +58,7 @@ class Interpreter:
     gil_enabled: bool
     system: str
     machine: str
+    ref_debug: bool = False
 
     def describe(self) -> str:
         """Describe the interpreter in one line.
@@ -53,6 +67,8 @@ class Interpreter:
             Text such as ``CPython 3.15.2, free-threaded, GIL off``.
         """
         build = "free-threaded" if self.free_threaded else "GIL build"
+        if self.ref_debug:
+            build += ", debug build"
         gil = "GIL on" if self.gil_enabled else "GIL off"
         return f"{self.implementation} {self.version_text}, {build}, {gil}"
 
@@ -72,6 +88,8 @@ def current() -> Interpreter:
         gil_enabled=sys._is_gil_enabled(),
         system=platform.system(),
         machine=platform.machine(),
+        # Only a build with Py_REF_DEBUG keeps the count this function reports.
+        ref_debug=hasattr(sys, "gettotalrefcount"),
     )
 
 
@@ -106,4 +124,6 @@ def refusal(interpreter: Interpreter) -> str | None:
             f"Stinter runs on Linux, on {machines}; this is {interpreter.system} on "
             f"{interpreter.machine}. On Windows, run it inside WSL2."
         )
+    if interpreter.ref_debug:
+        return DEBUG_REFUSAL
     return None

@@ -51,7 +51,8 @@ pub enum Refusal {
     NotCode,
     /// No free page could be mapped within a direct jump's reach of the function.
     NoRoomNearby,
-    /// The system refused to change the protection of the function's page.
+    /// The system refused to change the protection of a page of code: the function's,
+    /// or the nearby page the patch jumps to.
     Protect {
         /// The `errno` from `mprotect`.
         errno: i32,
@@ -101,7 +102,8 @@ impl fmt::Display for Refusal {
             ),
             Self::Protect { errno } => write!(
                 f,
-                "the system won't let the function's page be changed (errno {errno}); a security                  policy may forbid it"
+                "the system won't let a page of code be changed and run (errno {errno}); a \
+                 security policy may forbid it"
             ),
         }
     }

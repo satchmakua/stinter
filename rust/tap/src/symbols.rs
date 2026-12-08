@@ -240,10 +240,17 @@ fn lookup(functions: &[Function], address: u64) -> Option<&str> {
     (address - start < *size).then_some(name.as_str())
 }
 
+/// The file the code at `address` was loaded from, as the loader names it; the
+/// program itself is `/proc/self/exe`. None when no loaded file holds the address.
+#[must_use]
+pub fn file_of(address: usize) -> Option<String> {
+    find_module(address).map(|module| module.path)
+}
+
 /// A symbol's name as its author wrote it: without the suffixes compilers and binary
 /// optimisers add for the parts they split off (`.cold`, `.warm`, `.part.0`,
 /// `.constprop.0`, `.isra.0`).
-fn plain_name(symbol: &str) -> &str {
+pub(crate) fn plain_name(symbol: &str) -> &str {
     match symbol.find('.') {
         Some(dot) if dot > 0 => &symbol[..dot],
         _ => symbol,

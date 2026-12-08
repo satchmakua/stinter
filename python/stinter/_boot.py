@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Literal
 from stinter import _tap
 
 if TYPE_CHECKING:
-    from stinter._tap import Snapshot
+    from stinter._tap import Examination, Snapshot
 
 HOOK_TARGET = "_Py_DecRefShared"
 """The interpreter function the sampler hooks: the shared reference-count decrement."""
@@ -99,6 +99,47 @@ def probe(name: str) -> Symbol:
     )
 
 
+UNSUPPORTED_PROCESSOR = (
+    "The tap can't patch this processor's machine code; x86-64 and aarch64 only."
+)
+"""What a build of the tap for any other processor says when asked to patch."""
+
+
+def sentence(reason: str) -> str:
+    """Make a sentence of a reason the tap gave.
+
+    Args:
+        reason: The tap's words, which start in lower case and end without a stop.
+
+    Returns:
+        The same words with a capital and a full stop.
+    """
+    return reason[:1].upper() + reason[1:] + "."
+
+
+def examine() -> Examination:
+    """Have the tap check everything `start` checks and work the patch out, unwritten.
+
+    Nothing in the process is changed: the page the patch would jump to is built and
+    unmapped again, and the interpreter's function is never touched.
+
+    Returns:
+        What the tap found.
+
+    Raises:
+        TapRefused: The tap can't look: it was built for a processor it can't patch,
+            or it has already been started in this process.
+    """
+    look = getattr(_tap, "examine", None)
+    if look is None:
+        raise TapRefused(UNSUPPORTED_PROCESSOR)
+    try:
+        found: Examination = look()
+    except RuntimeError as reason:
+        raise TapRefused(sentence(str(reason))) from None
+    return found
+
+
 PIN_HARMLESS = "harmless"
 """Pin only the objects a pin can't change the behaviour of. The default."""
 
@@ -126,14 +167,11 @@ def start(rate: int = DEFAULT_RATE, *, pin: str = PIN_HARMLESS) -> None:
     """
     begin = getattr(_tap, "start", None)
     if begin is None:
-        raise TapRefused(
-            "The tap can't patch this processor's machine code; x86-64 and aarch64 only."
-        )
+        raise TapRefused(UNSUPPORTED_PROCESSOR)
     try:
         begin(rate, pin)
     except RuntimeError as reason:
-        message = str(reason)
-        raise TapRefused(message[:1].upper() + message[1:] + ".") from None
+        raise TapRefused(sentence(str(reason))) from None
 
 
 def stop() -> bool:

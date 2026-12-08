@@ -236,6 +236,13 @@ On startup the tap checks `sysconfig.get_config_var("Py_GIL_DISABLED")` and
 exits with: "This interpreter is running with the GIL, so threads can't contend on reference
 counts. Run under python3.14t or python3.15t with the GIL off."
 
+A debug build (`--with-pydebug`, or anything else that defines `Py_REF_DEBUG`) is refused
+too. There `Py_DECREF` drops a shared reference through `_Py_DecRefSharedDebug`, which takes
+the file and line as well
+([`refcount.h`](https://github.com/python/cpython/blob/v3.15.2/Include/refcount.h#L342-L363)),
+so the function the tap hooks is hardly ever called and a report would say a program shares
+nothing. The check is `hasattr(sys, "gettotalrefcount")`, which only such a build has.
+
 ### 3.2 Platforms
 
 **v1: Linux x86-64 and aarch64, glibc.** That includes WSL2, containers, CI runners and cloud
@@ -780,7 +787,7 @@ run many times in a row.
 
 ```text
 python3.15t -m stinter run [--rate 64] [--out FILE] [--all] [--pin | --no-pin] [--no-repr]
-                           [--origins] [--min-share 0.01] -- <command…>
+                           [--origins] [--min-share 0.01] [--dry-run] -- <command…>
 python3.15t -m stinter report FILE.json [--all] [--json]
 python3.15t -m stinter try --immortal MODULE:NAME[.ATTR…] [--only] [--threads 1,2,4,8,16]
                            [--repeat 5] [--rate REGEX] -- <command with {threads}>
@@ -1053,7 +1060,20 @@ immortal and the run fails with that reason, never with a curve that looks like 
 - **Thread exit**: a thread-local destructor flushes the ring and marks it free for reuse.
 - **Code pages are restored** to read-and-execute; the tap never leaves memory writable and
   executable at once. On systems that forbid changing code pages (strict SELinux policies),
-  `doctor` says so.
+  `doctor` says so. Such a rule bites on the way back: the page can be made writable and
+  written, and is then refused when it asks to be executable again, which would leave the
+  interpreter with a page of code it can't run. So before the patch, and in `doctor`, the tap
+  does the same three steps to a second, private mapping of that page of the interpreter's
+  file, which nothing executes, and refuses if any step fails. It is tested against the
+  kernel's own switch for this, `PR_SET_MDWE`
+  ([prctl(2)](https://man7.org/linux/man-pages/man2/PR_SET_MDWE.2const.html), Linux 6.3),
+  turned on in a child process.
+- **`doctor` and `run --dry-run` write nothing.** Both have the tap do everything it does
+  before patching: count the threads, find the internals, build the page the jump would lead
+  to, time an uncontended decrement through the untouched function. The page is then
+  unmapped, and the jump is printed instead of written. Both also read the interpreter's
+  file for copies of the decrement outside the hooked function (section 9); that only reads.
+  `run --dry-run` also checks the command, and doesn't start it.
 - **Nothing leaves the machine.** No telemetry. The report holds `repr` snippets of the
   program's objects; `--no-repr` drops them.
 
@@ -1204,22 +1224,53 @@ time.
   offsets. → Header offsets are asserted at startup, frame offsets come from the interpreter's
   own debug table, and the hooked function is exported for extensions, so a change shows up as a
   refusal from `doctor`, not a wrong answer. CI tracks 3.16 alphas from 3.16.0a3 (2026-12-15).
-- **Call sites that skip `_Py_DecRefShared`.** Link-time optimization or BOLT could inline the
-  function into some callers, which the hook would never see. In 3.15.2 the hook saw all three
-  objects of R1 at the expected rate (*measured* with the uprobe: about 1.27 million calls each in
-  2 seconds), but that is one program. → M1 compares Stinter's counts with the cross-core fill
-  counter on every reproducer, and `doctor` scans the binary for direct writes to offset 16
-  outside the function. It does happen. *Measured* on 2026-12-08 by disassembling the 3.14.10
-  builds uv installs: in the interpreter's handler for calling a C callable
-  (`_TAIL_CALL_CALL_NON_PY_GENERAL`) the x86-64 build carries one copy of the function's own
-  loop inline (read offset 16, subtract 4, compare-and-swap) and calls the function 7 times;
-  the aarch64 build has no such copy and calls it 8 times. On 3.14.10 R1 takes and drops a
-  reference to the partial itself on every call (its header shows the shared count in use
-  after four threads have called it, on both builds), so on x86-64 Stinter sees nothing shared
-  in R1 and on the aarch64 build, under `qemu-aarch64`, it names `SHARED`. The x86-64 report
-  is the one missing something. On hardware it is the same: on GitHub's arm64 runner R1 on
-  3.14.10 was a finding in 5 of 6 runs (2.5x to 3.4x, at least 9 to 16% of the CPU time), and
-  on the x86-64 runners in none of 6.
+- **Call sites that skip `_Py_DecRefShared`.** `Py_DECREF` is an inline function that calls
+  `_Py_DecRefShared` when the object belongs to another thread
+  ([`refcount.h`](https://github.com/python/cpython/blob/v3.15.2/Include/refcount.h#L368-L388)),
+  and a build optimised across the whole interpreter may put the function's loop into the
+  caller instead, where the hook never sees it. In 3.15.2 the hook saw all three objects of R1
+  at the expected rate (*measured* with the uprobe: about 1.27 million calls each in 2
+  seconds), but that is one program. → M1 compares Stinter's counts with the cross-core fill
+  counter on every reproducer, and `doctor` reads the interpreter's file and looks in every
+  function it names for the shape of that loop: 4 subtracted from a register and a register
+  compared with 2 (or 1), within 12 instructions before a compare-and-swap of the word at
+  offset 16. On x86-64 the compare-and-swap is `lock cmpxchg`; on aarch64 it is the `cas`
+  instruction, the store of a load-and-store-exclusive pair, or a call to one of the
+  compiler's `__aarch64_cas8_*` helpers, which is what the builds uv installs use. An
+  increment adds where this subtracts, and the interpreter's other compare-and-swaps of that
+  word don't test it against 2 first, so neither matches. `doctor` names the functions that have
+  the shape and still ends `Ready.`, with the blind spot said after it. It is a search for a
+  shape, not a proof: a copy compiled some other way is missed, so "none found" means that
+  and no more.
+
+  It does happen, in every build read so far. *Measured* on 2026-12-08 with `doctor` on the
+  four builds uv installs, and checked against the disassembly in `tuple_dealloc` and
+  `cleanup_worklist` on x86-64 and in `tuple_dealloc` and `tee_next` on aarch64:
+
+  | Build | Functions with a copy of the loop |
+  |---|---|
+  | 3.15.2, x86-64 | 9: `list_dealloc`, `tuple_dealloc`, `dict_dealloc`, `method_dealloc`, `subtype_dealloc`, `PyObject_ClearManagedDict`, `gc_collect_main`, `cleanup_worklist`, `_Py_DecRefSharedIsDead` |
+  | 3.15.2, aarch64 | 11: those without `method_dealloc`, and `tee_next`, `teedataobject_clear` and a `Py_DECREF` the compiler left out of line |
+  | 3.14.10, x86-64 | 17: all twelve above, `_PyFrame_ClearExceptCode`, and four bytecode handlers: `_TAIL_CALL_STORE_FAST`, `_TAIL_CALL_RETURN_VALUE`, `_TAIL_CALL_CALL_NON_PY_GENERAL`, `_TAIL_CALL_CALL_METHOD_DESCRIPTOR_FAST` |
+  | 3.14.10, aarch64 | 14: as on x86-64, without `method_dealloc` and the two `CALL` handlers |
+
+  So what a list, tuple or dict still holds when it dies in a thread that doesn't own those
+  objects is dropped where the tap can't see, on every build, and on 3.14.10 so is what a
+  local held before it was assigned to. That fits two things seen earlier. A reference copied
+  between locals was invisible on 3.14.10 and not on 3.15.2 (the end-to-end tests share
+  objects through a bound method for that reason). And R1 on 3.14.10: the handler for calling
+  a C callable (`_TAIL_CALL_CALL_NON_PY_GENERAL`) carries one copy of the loop on x86-64 and
+  calls the function 7 times, and on aarch64 has no copy and calls it 8 times. On 3.14.10 R1
+  takes and drops a reference to the partial itself on every call (its header shows the
+  shared count in use after four threads have called it, on both builds), so on x86-64
+  Stinter sees nothing shared in R1 and on the aarch64 build, under `qemu-aarch64`, it names
+  `SHARED`. The x86-64 report is the one missing something. On hardware it is the same: on
+  GitHub's arm64 runner R1 on 3.14.10 was a finding in 5 of 6 runs (2.5x to 3.4x, at least 9
+  to 16% of the CPU time), and on the x86-64 runners in none of 6.
+
+  A report's counts and costs are lower bounds because of this, which is how they are worded
+  ("at least"); an object dropped only in these functions is not found at all. What share of
+  a program's shared drops they take is not measured yet.
 - **A small finding is one machine's.** *Measured* on 2026-12-08 on GitHub's runners, 2 CPUs
   each, over three CI runs. R1 on 3.15.2 is one finding, `SHARED`, on x86-64 and aarch64 every
   time, and the controls are clean on both. R2's and R3's objects are never findings on the

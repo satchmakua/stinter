@@ -15,9 +15,10 @@ use crate::collector::{CEILING, Site, Tables};
 use crate::hook::{self, State};
 use crate::hot::HotList;
 use crate::offsets::{Layout, TABLE_BYTES};
-use crate::patch::install::{Patch, Prepared};
+use crate::patch::install::{self, CodePages, Patch, Planned, Prepared};
 use crate::ring::{CAPACITY, MAX_RINGS, Pool};
-use crate::symbols::{symbol_address, symbol_size};
+use crate::scan::{self, Scan, Unread};
+use crate::symbols::{file_of, symbol_address, symbol_size};
 
 /// The function the tap hooks: the shared reference-count decrement.
 pub const HOOK_TARGET: &str = "_Py_DecRefShared";
@@ -263,6 +264,154 @@ fn whole_ticks(ticks: f64) -> u32 {
     ticks.round() as u32
 }
 
+/// The interpreter internals the tap needs, each found and checked (DESIGN.md §6.6).
+struct Internals {
+    /// Where `_Py_DecRefShared` starts.
+    target: usize,
+    /// How many bytes long it is.
+    size: usize,
+    /// `PyThreadState_GetUnchecked`.
+    thread_state: usize,
+    /// `PyCode_Type`.
+    code_type: usize,
+    /// Where the frame fields are, from the interpreter's own table.
+    layout: Layout,
+}
+
+impl Internals {
+    /// Looks every internal up and checks the debug-offsets table.
+    ///
+    /// # Errors
+    ///
+    /// A sentence naming the first one that is missing or not as expected.
+    fn find() -> Result<Self, String> {
+        let missing = |name: &str| format!("this interpreter doesn't export {name}");
+        let target = symbol_address(HOOK_TARGET).ok_or_else(|| missing(HOOK_TARGET))?;
+        let size = symbol_size(target)
+            .ok_or_else(|| format!("the size of {HOOK_TARGET} isn't in the symbol table"))?;
+        let thread_state = symbol_address("PyThreadState_GetUnchecked")
+            .ok_or_else(|| missing("PyThreadState_GetUnchecked"))?;
+        let code_type = symbol_address("PyCode_Type").ok_or_else(|| missing("PyCode_Type"))?;
+        let runtime = symbol_address("_PyRuntime").ok_or_else(|| missing("_PyRuntime"))?;
+        // SAFETY: `_PyRuntime` is the interpreter's runtime state, a static far larger
+        // than the table at its start, readable for the life of the process.
+        let table = unsafe { std::slice::from_raw_parts(runtime as *const u8, TABLE_BYTES) };
+        let layout = Layout::read(table).map_err(|mismatch| mismatch.to_string())?;
+        Ok(Self {
+            target,
+            size,
+            thread_state,
+            code_type,
+            layout,
+        })
+    }
+}
+
+/// Why the tap won't patch on a system that refused to change a copy of the code.
+fn code_pages_refusal(step: &str, errno: i32) -> String {
+    format!(
+        "this system won't let a program change its own code: making a page of it {step} \
+         failed (errno {errno}), so a security policy forbids it"
+    )
+}
+
+/// What the timer reads on this machine, timed the way `start` times it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Timer {
+    /// How many ticks the counter makes in a second.
+    pub ticks_per_second: f64,
+    /// The ticks an uncontended decrement takes, and the timing alone.
+    pub calibration: Calibration,
+}
+
+/// What [`examine`] found: everything [`start`] checks, with nothing changed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Examination {
+    /// How many threads the process has that are the program's, or None when the
+    /// kernel's list can't be read. The patch needs exactly one.
+    pub threads: Option<usize>,
+    /// The first interpreter internal that is missing or not as expected, if any.
+    pub internals: Option<String>,
+    /// The patch as it would be written, or why it can't be. None when the internals
+    /// already ruled it out.
+    pub patch: Option<Result<Planned, String>>,
+    /// Whether the system lets a page of the interpreter's code be changed.
+    pub code_pages: CodePages,
+    /// The timer, when the function could be found to time.
+    pub timer: Option<Timer>,
+    /// The functions of the interpreter's file that hold a copy of the decrement the
+    /// hook can't see, or why the file wasn't read (DESIGN.md §9).
+    pub inline: Result<Scan, Unread>,
+}
+
+/// Checks everything [`start`] checks and works the patch out, and writes nothing: the
+/// nearby page is built, read back and unmapped, and the function is never touched.
+///
+/// The uncontended decrement is timed on `probe` through the function itself, which is
+/// still as the interpreter built it; `probe`'s count ends where it began.
+///
+/// # Errors
+///
+/// A sentence when the tap has already been started in this process: the function is
+/// patched by then, and there is no untouched interpreter left to look at.
+///
+/// # Safety
+///
+/// As for [`start`]: `probe` must be a live free-threaded Python object that the caller
+/// holds a reference to for the whole call and that no other thread can reach.
+pub unsafe fn examine(probe: *mut u8) -> Result<Examination, String> {
+    let stage = lock(&STAGE);
+    if !matches!(*stage, Stage::Never) {
+        return Err("the tap has already been started once in this process".into());
+    }
+    let threads = thread_count().map(program_threads);
+    let internals = match Internals::find() {
+        Ok(internals) => internals,
+        Err(problem) => {
+            return Ok(Examination {
+                threads,
+                internals: Some(problem),
+                patch: None,
+                code_pages: CodePages::Unknown,
+                timer: None,
+                inline: Err(Unread::NoFile),
+            });
+        }
+    };
+    // SAFETY: `target` is the start of `_Py_DecRefShared` and `size` is its length from
+    // the symbol table, so the body is that many readable bytes.
+    let patch = match unsafe { Prepared::new(internals.target, internals.size, hook::address()) } {
+        Ok(prepared) => {
+            let planned = prepared.planned().map_err(|refusal| refusal.to_string());
+            prepared.discard();
+            planned
+        }
+        Err(refusal) => Err(refusal.to_string()),
+    };
+    // SAFETY: the address is `_Py_DecRefShared`, unpatched: a C function that takes an
+    // object and returns nothing, so whatever the return register holds is ignored.
+    let decrement =
+        unsafe { std::mem::transmute::<usize, extern "C" fn(*mut u8) -> u64>(internals.target) };
+    let began = Clocks::now();
+    // SAFETY: the caller vouches for `probe`, and `decrement` is the interpreter's own
+    // `_Py_DecRefShared`.
+    let costs = unsafe { calibrate::measure(decrement, probe, calibrate::CALLS) };
+    let (_, ticks_per_second) = Clocks::now().since(began);
+    Ok(Examination {
+        threads,
+        internals: None,
+        patch: Some(patch),
+        code_pages: install::code_pages(internals.target),
+        timer: Some(Timer {
+            ticks_per_second,
+            calibration: costs.calibration(ceiling_ticks(ticks_per_second)),
+        }),
+        inline: file_of(internals.target)
+            .ok_or(Unread::NoFile)
+            .and_then(|path| scan::scan_file(&path)),
+    })
+}
+
 /// Runs in the child after `fork`: the child has no collector thread, so it records
 /// nothing (DESIGN.md §6.7).
 extern "C" fn in_forked_child() {
@@ -281,8 +430,9 @@ extern "C" fn in_forked_child() {
 /// # Errors
 ///
 /// A sentence saying why the tap can't start: it already ran in this process, another
-/// thread exists, an interpreter internal isn't where it is expected, or the entry
-/// can't be patched. Nothing in the process is changed in that case.
+/// thread exists, an interpreter internal isn't where it is expected, the system
+/// forbids changing code, or the entry can't be patched. Nothing in the process is
+/// changed in that case.
 ///
 /// # Safety
 ///
@@ -309,18 +459,19 @@ pub unsafe fn start(rate: u32, pin: Pin, probe: *mut u8) -> Result<(), String> {
         None => return Err("can't count this process's threads (no /proc/self/task)".into()),
     }
 
-    let missing = |name: &str| format!("this interpreter doesn't export {name}");
-    let target = symbol_address(HOOK_TARGET).ok_or_else(|| missing(HOOK_TARGET))?;
-    let size = symbol_size(target)
-        .ok_or_else(|| format!("the size of {HOOK_TARGET} isn't in the symbol table"))?;
-    let thread_state = symbol_address("PyThreadState_GetUnchecked")
-        .ok_or_else(|| missing("PyThreadState_GetUnchecked"))?;
-    let code_type = symbol_address("PyCode_Type").ok_or_else(|| missing("PyCode_Type"))?;
-    let runtime = symbol_address("_PyRuntime").ok_or_else(|| missing("_PyRuntime"))?;
-    // SAFETY: `_PyRuntime` is the interpreter's runtime state, a static far larger than
-    // the table at its start, readable for the life of the process.
-    let table = unsafe { std::slice::from_raw_parts(runtime as *const u8, TABLE_BYTES) };
-    let layout = Layout::read(table).map_err(|mismatch| mismatch.to_string())?;
+    let Internals {
+        target,
+        size,
+        thread_state,
+        code_type,
+        layout,
+    } = Internals::find()?;
+    // The patch writes to the function's page and then makes it executable again. A
+    // system that forbids the second step would leave the interpreter with a page it
+    // can't run, so it is tried on a copy first (DESIGN.md §6.7).
+    if let CodePages::Refused { step, errno } = install::code_pages(target) {
+        return Err(code_pages_refusal(step, errno));
+    }
     let pool = Pool::new(MAX_RINGS, CAPACITY)
         .map_err(|errno| format!("can't reserve memory for the sample buffers (errno {errno})"))?;
 
@@ -571,6 +722,17 @@ mod tests {
         assert_eq!(whole_ticks(24.0), 24);
         assert_eq!(whole_ticks(0.3), 0);
         assert_eq!(whole_ticks(0.6), 1);
+    }
+
+    #[test]
+    fn a_forbidden_code_change_is_refused_in_words() {
+        let refusal = code_pages_refusal("executable again after writing to it", 13);
+        assert_eq!(
+            refusal,
+            "this system won't let a program change its own code: making a page of it \
+             executable again after writing to it failed (errno 13), so a security policy \
+             forbids it"
+        );
     }
 
     #[test]

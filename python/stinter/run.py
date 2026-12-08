@@ -10,13 +10,24 @@ program runs unprofiled (DESIGN.md §6.7).
 import argparse
 import os
 import platform
+import shlex
 import sys
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from stinter import __version__, _boot, document, findings, handoff, origins, report, resolve
+from stinter import (
+    __version__,
+    _boot,
+    doctor,
+    document,
+    findings,
+    handoff,
+    origins,
+    report,
+    resolve,
+)
 from stinter.interpreter import GIL_REFUSAL, current, refusal
 from stinter.resolve import TRACED, Created
 
@@ -77,6 +88,12 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
         "finding was created; the second run is not measured",
     )
     parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="check everything and work the patch out, then stop: nothing is patched "
+        "and the program isn't started",
+    )
+    parser.add_argument(
         "--all",
         action="store_true",
         dest="everything",
@@ -96,7 +113,7 @@ def run(arguments: argparse.Namespace) -> int:
 
     Args:
         arguments: The parsed command line: `rate`, `min_share`, `pin`, `no_repr`,
-            `out`, `origins`, `everything`, `program`.
+            `out`, `origins`, `dry_run`, `everything`, `program`.
 
     Returns:
         The program's own exit status; 2 when the command can't be run inside this
@@ -126,6 +143,12 @@ def run(arguments: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+
+    if arguments.dry_run:
+        diagnosis = doctor.gather()
+        print("\n".join(diagnosis.lines))
+        print(f"Dry run: nothing was patched, and {shlex.join(command)} was not started.")
+        return 0 if diagnosis.ready else 1
 
     profiling = False
     if reason is None:
