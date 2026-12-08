@@ -30,7 +30,7 @@ It needs no root, no hardware counters and no special Python build, so it works 
 CI and WSL2. Planned for Linux x86-64 and aarch64, CPython 3.14t and 3.15t, installed from PyPI
 into the free-threaded environment.
 
-**Status:** early, 2026-12-06. On Linux x86-64, `stinter run` runs a program under the sampler
+**Status:** early, 2026-12-08. On Linux x86-64, `stinter run` runs a program under the sampler
 and prints the report: on the reproducer for CPython issue 159157 it is one finding, the
 partial bound to the global `SHARED`, with the line that calls it and `partial_vectorcall`,
 and on the controls (the per-thread fix, a loop over each thread's own data, and CPython's own
@@ -54,7 +54,7 @@ nearest-neighbour search from the forum (`bench/r3_nearest.py`, 10 million point
 query point every thread reads, its three floats, and the line that hands it to the threads;
 its fix for that, with a slice of the points per thread for the lock wait on the points
 (which Stinter doesn't measure yet), took 8 threads from 0.83x of one thread to 4.88x (same
-machine, CPython 3.15.2, 2026-12-05). Not built yet: aarch64. Objects are named by matching the ones still alive when the program ends, so naming
+machine, CPython 3.15.2, 2026-12-05). aarch64 is built and runs under emulation (`qemu-aarch64`), where the reproducer gets the same finding; it has not run on an aarch64 machine yet, so it has no numbers. Objects are named by matching the ones still alive when the program ends, so naming
 them doesn't change how the program runs: the modern-di reproducer runs within 1% of its own
 speed under Stinter. An object the program drops before it ends has no name unless `--pin`
 keeps it alive, which can change the program's timing (that reproducer runs 50% faster

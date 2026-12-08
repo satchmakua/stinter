@@ -318,11 +318,17 @@ windows and the drop count were built with the tap in M0.3.
   and 3.15.2 (fixtures) relocates; every kind of instruction that names an address keeps it;
   what can't move is refused.
 
-- [ ] **M4.2 — The aarch64 hook and installer.** The assembly fast path and sampled path, the
+- [x] **M4.2 — The aarch64 hook and installer.** The assembly fast path and sampled path, the
   timer, the nearby page and the write with the instruction cache flushed; `calibrate` and `tap`
   built for both processors.
   **Test:** the gate passes on an aarch64 build of both interpreters under `qemu-aarch64`, and
   `stinter run` on R1 names `SHARED` there.
+  Passed 2026-12-08 under `qemu-aarch64` 10.2.1 in WSL2, CPython 3.15.2 and 3.14.10: clippy
+  for the target, the Rust tests (65), pytest (3.15.2: 449 passed; 3.14.10: 443 passed, 6
+  skipped) and `doctor`; on 3.15.2 R1 at 8 threads is one finding, the global `SHARED`. Three
+  things an emulator can't give, left for M4.3: the test that draws the charts (no arm64 zlib
+  beside the emulator), any timing, and the single-thread check as shipped (qemu keeps a thread
+  of its own in the process, so the test build leaves one out).
 
 - [ ] **M4.3 — CI on `ubuntu-24.04-arm`, and the aarch64 numbers.** The gate on real aarch64
   hardware for 3.14t and 3.15t.
