@@ -1,0 +1,194 @@
+# Release: builds the four wheels and tries each one before anything is done with it.
+#
+# cp314-cp314t and cp315-cp315t, manylinux_2_28, x86-64 and aarch64 (DESIGN.md §3). Each
+# wheel is built on a runner of its own processor, inside the manylinux_2_28 image:
+# nothing is cross-compiled and nothing runs under emulation. Each is then installed with
+# pip in a clean container that has glibc 2.28, no compiler and no network, and run on a
+# reproducer. The wheels are kept as workflow artifacts. Nothing is published from here.
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  # The image the wheels are built in: AlmaLinux 8 (glibc 2.28) with free-threaded CPython
+  # 3.14 and 3.15 under /opt/python. Both processors publish the same dated tag.
+  MANYLINUX_TAG: 2026.12.08-1
+  # The maturin that uv.lock pins for development.
+  MATURIN_VERSION: 1.16.0
+  # Where each wheel is tried: the oldest glibc its tag promises, and nothing else.
+  CLEAN_IMAGE: almalinux:8-minimal
+
+jobs:
+  wheels:
+    name: wheels (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+    steps:
+      - uses: actions/checkout@v7
+
+      # A wheel for a processor is built and tried on that processor, or not at all.
+      - name: Processor
+        run: |
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          lscpu | grep -E 'Architecture|Model name|^CPU\(s\)'
+
+      # The checkout is mounted read-only; the build's own files stay in the container.
+      # rust-toolchain.toml names the Rust version, and `--locked` holds Cargo.lock to it.
+      # The features come from [tool.maturin] in pyproject.toml and from nowhere else.
+      - name: Build both wheels in the manylinux_2_28 image
+        run: |
+          mkdir "$RUNNER_TEMP/dist"
+          cat > "$RUNNER_TEMP/build.sh" <<'SH'
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR=/tmp/target
+          cd /src
+          rustup toolchain install
+          for tag in cp314-cp314t cp315-cp315t; do
+            python="/opt/python/$tag/bin/python"
+            "$python" -VV
+            uvx --from "maturin==$MATURIN_VERSION" maturin build --release --locked \
+              --compatibility manylinux_2_28 --auditwheel check \
+              --interpreter "$python" --out /dist
+          done
+          SH
+          docker run --rm \
+            --volume "$PWD:/src:ro" \
+            --volume "$RUNNER_TEMP/dist:/dist" \
+            --volume "$RUNNER_TEMP/build.sh:/build.sh:ro" \
+            --env MATURIN_VERSION \
+            "quay.io/pypa/manylinux_2_28_${{ matrix.arch }}:$MANYLINUX_TAG" bash /build.sh
+
+      # Two wheels, named for this processor; in each, one native module, the command
+      # line, the type stubs and the licence, nothing from outside the package, and no
+      # dependency (DESIGN.md §3: the command line is standard library only).
+      - name: Names and contents
+        run: |
+          python3 - "$RUNNER_TEMP/dist" "${{ matrix.arch }}" <<'PY'
+          import fnmatch
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          folder, arch = Path(sys.argv[1]), sys.argv[2]
+          built = sorted(path.name for path in folder.iterdir())
+          print("built:", *built, sep="\n  ")
+          assert len(built) == 2, built
+          for minor in ("314", "315"):
+              pattern = f"stinter-*-cp{minor}-cp{minor}t-manylinux_2_28_{arch}.whl"
+              (name,) = fnmatch.filter(built, pattern)
+              with zipfile.ZipFile(folder / name) as wheel:
+                  names = wheel.namelist()
+                  (metadata,) = fnmatch.filter(names, "stinter-*.dist-info/METADATA")
+                  described = wheel.read(metadata).decode()
+              native = [inside for inside in names if inside.endswith(".so")]
+              assert native == [f"stinter/_tap.cpython-{minor}t-{arch}-linux-gnu.so"], native
+              for needed in ("stinter/__main__.py", "stinter/_tap.pyi", "stinter/py.typed"):
+                  assert needed in names, needed
+              assert fnmatch.filter(names, "stinter-*.dist-info/licenses/LICENSE"), names
+              stray = [n for n in names if not n.startswith(("stinter/", "stinter-"))]
+              assert not stray, stray
+              assert "Requires-Dist" not in described, described
+              print(f"{name}: {len(names)} files, one native module, no dependencies")
+          PY
+
+      - uses: astral-sh/setup-uv@v10.3.3
+
+      # The interpreters the wheels are for, as uv installs them. They are handed to the
+      # clean container read-only, so it needs no network to get a Python.
+      - name: Interpreters
+        run: |
+          uv python install 3.14t 3.15t --install-dir "$RUNNER_TEMP/pythons"
+          ls "$RUNNER_TEMP/pythons"
+
+      # In the clean container: a fresh venv, `pip install` of the wheel alone, `doctor`,
+      # then `stinter run` on the first reproducer three times. The report is printed
+      # each time. The step fails if a wheel doesn't install, `doctor` refuses, a run
+      # fails, or the tap never sees the reproducer's shared object. Whether that object
+      # passes the cost thresholds depends on the runner, so that is printed, not
+      # required. The x86-64 build of 3.14 drops that reference inline, where the tap
+      # can't see it (DESIGN.md §9): there the runs must only work.
+      - name: Install each wheel with pip in a clean container and run it
+        run: |
+          mkdir "$RUNNER_TEMP/check"
+          cat > "$RUNNER_TEMP/check/check.sh" <<'SH'
+          set -euo pipefail
+          version="$1"
+          tag="cp${version/./}-cp${version/./}t"
+          interpreter=$(echo /pythons/cpython-"$version".*freethreaded*/bin/python"$version"t)
+          "$interpreter" -m venv /tmp/venv
+          export PATH="/tmp/venv/bin:$PATH"
+          python -c "import platform; print(platform.freedesktop_os_release()['PRETTY_NAME'], *platform.libc_ver(), platform.machine())"
+          python -VV
+          python -m pip install --disable-pip-version-check --no-index /dist/stinter-*-"$tag"-*.whl
+          cd /tmp
+          python -m stinter --version
+          python -m stinter doctor
+          for attempt in 1 2 3; do
+            python -m stinter run --all --out "/tmp/r1-$attempt.json" -- \
+              python /bench/r1_partial.py shared 2 8
+          done
+          python /check/named.py "$EXPECT" /tmp/r1-*.json
+          SH
+          cat > "$RUNNER_TEMP/check/named.py" <<'PY'
+          import json
+          import sys
+
+          expect, files = sys.argv[1], sys.argv[2:]
+          seen = findings = 0
+          for number, file in enumerate(files, start=1):
+              with open(file) as saved:
+                  document = json.load(saved)
+              said = "SHARED was not sampled"
+              for kind in ("findings", "uncontended"):
+                  for found in document[kind]:
+                      if any(holder["name"] == "SHARED" for holder in found["holders"]):
+                          seen += 1
+                          findings += kind == "findings"
+                          ratio, share = found["cost_ratio"], found["cost_share"]
+                          said = (
+                              f"SHARED is {'a finding' if kind == 'findings' else 'under the thresholds'}:"
+                              f" {found['threads']} threads, {found['samples']} samples,"
+                              f" ratio {ratio if ratio is None else round(ratio, 2)},"
+                              f" share {share if share is None else round(share, 4)}"
+                          )
+              calibration = document["calibration"]
+              print(
+                  f"R1 run {number}: {said} (uncontended"
+                  f" {calibration['uncontended_cycles']}, timer {calibration['timer_cycles']})"
+              )
+          print(f"R1: SHARED named as a finding in {findings} of {len(files)} runs")
+          if expect == "seen" and not seen:
+              sys.exit("The tap never saw SHARED: this wheel does not work here.")
+          PY
+          for version in 3.14 3.15; do
+            expect=seen
+            if [ "$version-${{ matrix.arch }}" = "3.14-x86_64" ]; then expect=blind; fi
+            echo "::group::cp${version/./}t on ${{ matrix.arch }} (SHARED: $expect)"
+            docker run --rm --network none \
+              --volume "$RUNNER_TEMP/dist:/dist:ro" \
+              --volume "$RUNNER_TEMP/pythons:/pythons:ro" \
+              --volume "$RUNNER_TEMP/check:/check:ro" \
+              --volume "$PWD/bench:/bench:ro" \
+              --env EXPECT="$expect" \
+              "$CLEAN_IMAGE" bash /check/check.sh "$version"
+            echo "::endgroup::"
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/*.whl
+          if-no-files-found: error
