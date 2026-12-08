@@ -213,7 +213,7 @@ Versions are the current releases on 2026-12-02.
 |---|---|---|
 | In-process sampler (the *tap*) | **Rust** (stable), built as a Python extension with **PyO3 0.30** | The fast path runs inside every thread of the target, millions of times a second: no allocation, no locks, no Python. PyO3 supports free-threaded builds. |
 | Code patching, x86-64 | **iced-x86 1.22** | Decodes the first instructions of `_Py_DecRefShared` and re-encodes them, with their branches fixed up, in the trampoline. *Measured*: in 3.15.2 the function's first 20 bytes include a conditional jump to a `.cold` section, so relocation is not optional (section 4.1). |
-| Code patching, aarch64 | Hand-written: four-instruction absolute branch (`ldr x16, #8; br x16; .quad target`) and relocation of the displaced instructions | Fixed-width instructions make this small. frida-gum is the fallback. |
+| Code patching, aarch64 | Hand-written: one `b` to a page mapped within its 128 MB reach, which holds an absolute branch to the hook (`ldr x16, #8; br x16; .quad hook`) and the one displaced instruction, relocated | Fixed-width instructions make this small, and the way back into the function has to be a direct jump: code built with branch protection takes an indirect jump only at a landing pad, and a `ret` used as a jump costs a mispredicted return on every call. frida-gum is the fallback. |
 | Symbols | **object 0.41** and `dl_iterate_phdr` | Turn return addresses into C function names (`partial_vectorcall`) for the report. The loader says which file an address belongs to; the name comes from that file's full symbol table, because `partial_vectorcall` is private to the interpreter and `dladdr` only knows exported names. |
 | Command line, report, experiments | **Python 3.14+**, standard library only (`argparse`, `json`, `ctypes`, `tracemalloc`, `gc`) | Runs inside the target interpreter, so it can look up the objects it found. No dependencies to install into someone's free-threaded environment. |
 | Charts for the benchmark | **matplotlib**, in the `bench` extra only | SVG curves for the README and the results page. |
@@ -331,7 +331,8 @@ hook. Stinter therefore measures decrements and treats increments as their mirro
 contended loop each thread takes a reference and drops it, so the two counts match.
 
 **What the hook does.** At startup the tap finds `_Py_DecRefShared` with `dlsym`, decodes its
-first instructions, copies enough of them (at least 5 bytes on x86-64, 16 on aarch64) into a
+first instructions, copies enough of them (at least 5 bytes on x86-64, one instruction on
+aarch64, the second if the first is a branch-protection landing pad) into a
 trampoline with their branches re-targeted, and overwrites the function's start with a jump to
 the hook. The page is made writable for the write and restored to read-and-execute after.
 
@@ -1015,7 +1016,7 @@ immortal and the run fails with that reason, never with a curve that looks like 
 | Frame layout: `current_frame`, `previous`, `f_executable`, `instr_ptr`, `tlbc_index`; the code object's `co_tlbc` | `_PyRuntime.debug_offsets`, which starts with a cookie and version the tap checks | 3.14 and 3.15 headers; running 3.14.10 and 3.15.2 |
 | A code object's type | `dlsym("PyCode_Type")`; public | 3.14.10, 3.15.2 |
 | Object header: `ob_type` at 24, `ob_ref_shared` at 16 | the free-threaded `struct _object`; at startup the tap checks `ob_type` against the debug offsets, and adds one reference to a fresh object at offset 16 to see that the interpreter counts it | 3.15 `object.h`; 3.15.2 disassembly |
-| `_Py_DecRefShared`'s first instructions | decoded at startup; patching refuses if they include anything the relocator doesn't handle (an indirect jump, a return), and `doctor` explains | 3.15.2: `mov`, `lea`, `cmp`, `setb`, `jb` to `.cold` |
+| `_Py_DecRefShared`'s first instructions | decoded at startup; patching refuses if they include anything the relocator doesn't handle (an indirect jump, a return), and `doctor` explains | 3.15.2: `mov`, `lea`, `cmp`, `setb`, `jb` to `.cold`; on aarch64 (3.14.10, 3.15.2) `stp x29, x30, [sp, #-64]!`, which names no address |
 
 ### 6.7 Safety inside someone else's program
 

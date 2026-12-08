@@ -308,7 +308,41 @@ windows and the drop count were built with the tap in M0.3.
   wheels for 3.14t and 3.15t on both architectures, the full `doctor` (patchability, counters,
   `--dry-run`), `stinter 0.1` on PyPI through Trusted Publishing.
   **Test:** `python3.15t -m pip install stinter` in a clean container, then `stinter run` on R1
-  names `SHARED`. **Number:** R1 to R3 findings identical on x86-64 and aarch64.
+  names `SHARED`. **Number:** R1 to R3 findings identical on x86-64 and aarch64. Split in six,
+  done in order:
+
+- [x] **M4.1 — The aarch64 relocator.** `rust/tap/src/patch/aarch64.rs`, pure like the x86-64
+  one: which instruction a jump at the entry displaces, its copy for a trampoline, the jump and
+  the gate (DESIGN.md §4.2). It compiles and tests on any processor.
+  **Test:** `cargo test` on x86-64: the real `_Py_DecRefShared` of the aarch64 builds of 3.14.10
+  and 3.15.2 (fixtures) relocates; every kind of instruction that names an address keeps it;
+  what can't move is refused.
+
+- [ ] **M4.2 — The aarch64 hook and installer.** The assembly fast path and sampled path, the
+  timer, the nearby page and the write with the instruction cache flushed; `calibrate` and `tap`
+  built for both processors.
+  **Test:** the gate passes on an aarch64 build of both interpreters under `qemu-aarch64`, and
+  `stinter run` on R1 names `SHARED` there.
+
+- [ ] **M4.3 — CI on `ubuntu-24.04-arm`, and the aarch64 numbers.** The gate on real aarch64
+  hardware for 3.14t and 3.15t.
+  **Number:** R1 to R3 findings identical on x86-64 and aarch64, and what the sampler costs at
+  1 in 64 there (DESIGN.md §9's open question).
+
+- [ ] **M4.4 — The full `doctor`.** Patchability (the patch worked out and not written,
+  `--dry-run`), threads already running, the timer, whether code pages may be changed, and the
+  scan for direct writes to the shared count outside the hooked function (DESIGN.md §6.7, §9).
+  **Test:** `stinter doctor` ends `Ready.` on both interpreters and both processors, and names
+  the reason in plain words on an interpreter built to be refused.
+
+- [ ] **M4.5 — Wheels.** `cp314-cp314t` and `cp315-cp315t`, `manylinux_2_28`, x86_64 and
+  aarch64, built by a release workflow.
+  **Test:** each wheel installs in a clean container with `pip` and `stinter run` on R1 names
+  `SHARED`.
+
+- [ ] **M4.6 — `stinter 0.1` on PyPI** through Trusted Publishing.
+  **Test:** `python3.15t -m pip install stinter` in a clean container, then `stinter run` on R1
+  names `SHARED`.
 
 - [ ] **M5 — Hardware ground truth.** `stinter verify` with `perf c2c` and the heap map, on this
   laptop booted into Linux from a USB drive (DESIGN.md §4.5).
