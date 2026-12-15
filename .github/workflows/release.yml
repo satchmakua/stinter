@@ -1,10 +1,13 @@
-# Release: builds the four wheels and tries each one before anything is done with it.
+# Release: builds the four wheels and the source distribution, and tries each one before
+# anything is done with it.
 #
 # cp314-cp314t and cp315-cp315t, manylinux_2_28, x86-64 and aarch64 (DESIGN.md §3). Each
 # wheel is built on a runner of its own processor, inside the manylinux_2_28 image:
 # nothing is cross-compiled and nothing runs under emulation. Each is then installed with
 # pip in a clean container that has glibc 2.28, no compiler and no network, and run on a
-# reproducer. The wheels are kept as workflow artifacts. Nothing is published from here.
+# reproducer. The source distribution is built once, checked for what it carries, and
+# built from in the same image. All five files are kept as workflow artifacts. Nothing is
+# published from here.
 name: Release
 
 on:
@@ -104,6 +107,40 @@ jobs:
               print(f"{name}: {len(names)} files, one native module, no dependencies")
           PY
 
+      # The image's interpreters are pypa's own builds of CPython, compiled with GCC; the
+      # clean container below runs uv's, compiled with Clang. Whether the tap patches a
+      # build or refuses it depends on the machine code that build's compiler wrote
+      # (DESIGN.md §6.7), so each wheel is also tried on the interpreter it was built
+      # against. A refusal is an answer, not a failure: the step prints what `doctor` and
+      # one run of the first reproducer say, and fails only if the wheel won't install or
+      # its native module won't load.
+      - name: Try each wheel on the image's own interpreters
+        run: |
+          cat > "$RUNNER_TEMP/own.sh" <<'SH'
+          set -euo pipefail
+          for tag in cp314-cp314t cp315-cp315t; do
+            echo "::group::$tag, the image's own build"
+            "/opt/python/$tag/bin/python" -m venv "/tmp/venv-$tag"
+            (
+              export PATH="/tmp/venv-$tag/bin:$PATH"
+              cd /tmp
+              python -VV
+              python -m pip install --disable-pip-version-check --no-index \
+                /dist/stinter-*-"$tag"-*.whl
+              python -c "from stinter import _tap; print('native module loaded')"
+              python -m stinter doctor || echo "doctor: not ready here (status $?)"
+              python -m stinter run --all -- python /bench/r1_partial.py shared 2 8 \
+                || echo "run: status $?"
+            )
+            echo "::endgroup::"
+          done
+          SH
+          docker run --rm --network none \
+            --volume "$RUNNER_TEMP/dist:/dist:ro" \
+            --volume "$RUNNER_TEMP/own.sh:/own.sh:ro" \
+            --volume "$PWD/bench:/bench:ro" \
+            "quay.io/pypa/manylinux_2_28_${{ matrix.arch }}:$MANYLINUX_TAG" bash /own.sh
+
       - uses: astral-sh/setup-uv@v10.3.3
 
       # The interpreters the wheels are for, as uv installs them. They are handed to the
@@ -199,4 +236,88 @@ jobs:
         with:
           name: wheels-${{ matrix.arch }}
           path: ${{ runner.temp }}/dist/*.whl
+          if-no-files-found: error
+
+  # The source distribution: what `pip` falls back to where no wheel fits (a GIL build,
+  # another libc), and what a packager starts from.
+  sdist:
+    name: source distribution
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Build the source distribution
+        run: |
+          uvx --from "maturin==$MATURIN_VERSION" maturin sdist --out "$RUNNER_TEMP/dist"
+
+      # One archive. It carries the whole Cargo workspace (both manifests, the lock file
+      # and the toolchain file, so a build from it uses the same crates and compiler as
+      # the wheels), the package, the type stubs and the licence; and nothing built,
+      # nothing from the tests, the benchmarks or this folder.
+      - name: Contents
+        run: |
+          python3 - "$RUNNER_TEMP/dist" <<'PY'
+          import sys
+          import tarfile
+          from pathlib import Path
+
+          (archive,) = sorted(Path(sys.argv[1]).iterdir())
+          assert archive.name.startswith("stinter-"), archive.name
+          assert archive.name.endswith(".tar.gz"), archive.name
+          with tarfile.open(archive) as packed:
+              names = [name.split("/", 1)[1] for name in packed.getnames() if "/" in name]
+          for needed in (
+              "Cargo.toml",
+              "Cargo.lock",
+              "rust-toolchain.toml",
+              "pyproject.toml",
+              "LICENSE",
+              "README.md",
+              "PKG-INFO",
+              "rust/tap/Cargo.toml",
+              "rust/tap/src/lib.rs",
+              "python/stinter/__main__.py",
+              "python/stinter/_tap.pyi",
+              "python/stinter/py.typed",
+          ):
+              assert needed in names, needed
+          built = [name for name in names if name.endswith((".so", ".pyc", ".whl"))]
+          assert not built, built
+          kept = ("rust/", "python/stinter/")
+          top = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "pyproject.toml"}
+          top |= {"LICENSE", "README.md", "PKG-INFO"}
+          stray = [name for name in names if name not in top and not name.startswith(kept)]
+          assert not stray, stray
+          print(f"{archive.name}: {len(names)} files")
+          PY
+
+      # From the archive alone, in the image the wheels are built in: `pip install` has
+      # maturin build it, with the compiler rust-toolchain.toml names and the crates
+      # Cargo.lock names. The native module has to load; `doctor` is printed.
+      - name: Build from it and run it
+        run: |
+          cat > "$RUNNER_TEMP/from-source.sh" <<'SH'
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH"
+          /opt/python/cp315-cp315t/bin/python -m venv /tmp/venv
+          export PATH="/tmp/venv/bin:$PATH"
+          cd /tmp
+          python -m pip install --disable-pip-version-check /dist/stinter-*.tar.gz
+          python -m stinter --version
+          python -c "from stinter import _tap; print('native module loaded')"
+          python -m stinter doctor || echo "doctor: not ready here (status $?)"
+          SH
+          docker run --rm \
+            --volume "$RUNNER_TEMP/dist:/dist:ro" \
+            --volume "$RUNNER_TEMP/from-source.sh:/from-source.sh:ro" \
+            "quay.io/pypa/manylinux_2_28_x86_64:$MANYLINUX_TAG" bash /from-source.sh
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: sdist
+          path: ${{ runner.temp }}/dist/*.tar.gz
           if-no-files-found: error

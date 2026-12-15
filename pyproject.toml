@@ -59,6 +59,8 @@ manifest-path = "rust/tap/Cargo.toml"
 python-source = "python"
 module-name = "stinter._tap"
 features = ["extension"]  # the PyO3 binding; off for plain `cargo test`
+# A build from the source distribution uses the compiler the wheels were built with.
+include = [{ path = "rust-toolchain.toml", format = "sdist" }]
 
 [tool.uv]
 # Rebuild the tap when its Rust changes, not only when pyproject.toml does.
