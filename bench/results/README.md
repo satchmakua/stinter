@@ -32,6 +32,8 @@ Each program at 16 threads, as written and with its fix: the rate, then the spee
 | A control: thread-local arithmetic | 3.15.2 | 2.80, 6.03x | – | none |
 | A control: thread-local arithmetic | 3.14.10 | 4.47, 9.22x | – | none |
 
+A finding of "none" means no object passed Stinter's thresholds, not that no reference count is fought over. Every build of CPython measured here drops some shared references inside other functions, where Stinter can't count them ([DESIGN.md](../../DESIGN.md), section 9). Counted with uprobes on 2026-12-14, on the same machine and builds at 8 threads: on 3.15.2 that is under 1% of the shared drops of R1, R2 and `deepcopy`, a third of Jinja2's and half of pydantic's; on 3.14.10 it is 98% of R1's and of msgspec's and about half of R2's, pydantic's and `deepcopy`'s. So R1's and msgspec's "none" on 3.14.10 says Stinter couldn't look, not that it looked and found nothing.
+
 ## Findings and what fixing them is worth
 
 Every finding `stinter run` printed at 16 threads, with its share of the threads' CPU time (a lower bound) and the gain `stinter try --immortal` measured at 16 threads. A finding that gains less than 10% counts as false (DESIGN.md §7.2).

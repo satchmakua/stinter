@@ -116,7 +116,10 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
    The last lines are about the interpreter, not your program: the builds uv installs
    carry a copy of the function Stinter hooks inside a few others (mostly the ones that
    free a list, tuple or dict), and a reference dropped there isn't counted. That is one
-   reason a report's figures say "at least".
+   reason a report's figures say "at least". On CPython 3.15.2 it is under 1% of the shared
+   drops in the reproducers here and a third to a half in the Jinja2 and pydantic
+   benchmarks; on 3.14.10's x86-64 build it is half or more in most of them
+   ([DESIGN.md](DESIGN.md), section 9, has the counts).
 
    On an interpreter Stinter can't profile it says why, ends with `Not ready.` and exits 1:
    a GIL or debug build, a thread started before Stinter, a function it can't patch, or a

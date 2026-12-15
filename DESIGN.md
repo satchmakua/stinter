@@ -1247,12 +1247,16 @@ time.
   four builds uv installs, and checked against the disassembly in `tuple_dealloc` and
   `cleanup_worklist` on x86-64 and in `tuple_dealloc` and `tee_next` on aarch64:
 
-  | Build | Functions with a copy of the loop |
-  |---|---|
-  | 3.15.2, x86-64 | 9: `list_dealloc`, `tuple_dealloc`, `dict_dealloc`, `method_dealloc`, `subtype_dealloc`, `PyObject_ClearManagedDict`, `gc_collect_main`, `cleanup_worklist`, `_Py_DecRefSharedIsDead` |
-  | 3.15.2, aarch64 | 11: those without `method_dealloc`, and `tee_next`, `teedataobject_clear` and a `Py_DECREF` the compiler left out of line |
-  | 3.14.10, x86-64 | 17: all twelve above, `_PyFrame_ClearExceptCode`, and four bytecode handlers: `_TAIL_CALL_STORE_FAST`, `_TAIL_CALL_RETURN_VALUE`, `_TAIL_CALL_CALL_NON_PY_GENERAL`, `_TAIL_CALL_CALL_METHOD_DESCRIPTOR_FAST` |
-  | 3.14.10, aarch64 | 14: as on x86-64, without `method_dealloc` and the two `CALL` handlers |
+  - 3.15.2, x86-64, 9: `list_dealloc`, `tuple_dealloc`, `dict_dealloc`, `method_dealloc`,
+    `subtype_dealloc`, `PyObject_ClearManagedDict`, `gc_collect_main`, `cleanup_worklist`,
+    `_Py_DecRefSharedIsDead`.
+  - 3.15.2, aarch64, 11: those without `method_dealloc`, and `tee_next`,
+    `teedataobject_clear` and a `Py_DECREF` the compiler left out of line.
+  - 3.14.10, x86-64, 17: all twelve above, `_PyFrame_ClearExceptCode`, and four bytecode
+    handlers: `_TAIL_CALL_STORE_FAST`, `_TAIL_CALL_RETURN_VALUE`,
+    `_TAIL_CALL_CALL_NON_PY_GENERAL`, `_TAIL_CALL_CALL_METHOD_DESCRIPTOR_FAST`.
+  - 3.14.10, aarch64, 14: as on x86-64, without `method_dealloc` and the two `CALL`
+    handlers.
 
   So what a list, tuple or dict still holds when it dies in a thread that doesn't own those
   objects is dropped where the tap can't see, on every build, and on 3.14.10 so is what a
@@ -1269,8 +1273,38 @@ time.
   to 16% of the CPU time), and on the x86-64 runners in none of 6.
 
   A report's counts and costs are lower bounds because of this, which is how they are worded
-  ("at least"); an object dropped only in these functions is not found at all. What share of
-  a program's shared drops they take is not measured yet.
+  ("at least"); an object dropped only in these functions is not found at all.
+
+  How much that is depends on the program and, more, on the build. *Measured* on
+  2026-12-14 in WSL2 (Ryzen 9 8940HX) on the x86-64 builds uv installs, with uprobes
+  counting calls of `_Py_DecRefShared` and first tries at each inline copy, 8 threads for
+  2 seconds. The share is the inline drops out of both. These are counts taken under
+  uprobes, which slow a program down: they say where its drops go and nothing about its
+  speed.
+
+  | Program | 3.15.2 | 3.14.10 |
+  |---|---|---|
+  | R1 `shared` | 0.3% | 98.2% |
+  | R2 `shared` | 0.5% | 51.9% |
+  | R3 `shared`, 200,000 points | 11.5% | 11.6% |
+  | Jinja2 (`bench/lib_jinja2.py shared`) | 32.8% | 40.1% |
+  | pydantic (`bench/lib_pydantic.py shared`) | 50.4% | 52.4% |
+  | msgspec (`bench/lib_msgspec.py shared`) | 24.3% of 83,000 drops | 97.9% |
+  | `deepcopy` from `ftscalingbench` | 0.6% | 53.2% |
+  | Threads freeing tuples, lists and dicts of another thread's objects | 69.4% | 83.1% |
+
+  Every run has 13,000 to 18,000 inline drops from start-up and the collector, which is
+  all that R3's share and msgspec's on 3.15.2 are. On 3.15.2 the rest are in the functions
+  that free things: `method_dealloc` and `tuple_dealloc` for Jinja2 (2.8 and 1.2 million
+  of its 4.3 million), `dict_dealloc` for pydantic (1.7 of 2.0 million). On 3.14.10 they
+  are mostly in three bytecode handlers, for returning, for calling a C callable and for
+  calling a method descriptor, which is why R1 and msgspec are nearly all unseen there. So
+  on 3.15.2 a report on R1, R2 or `deepcopy` misses under 1% of the shared drops and one
+  on Jinja2 or pydantic a third to a half, and on 3.14.10's x86-64 build a report misses
+  half or more on most of these programs. A count says a reference was dropped through the
+  shared path, not that threads fought over it, so this bounds what a report can have
+  missed and does not say it missed a finding. The aarch64 builds have not been counted
+  this way.
 - **A small finding is one machine's.** *Measured* on 2026-12-08 on GitHub's runners, 2 CPUs
   each, over three CI runs. R1 on 3.15.2 is one finding, `SHARED`, on x86-64 and aarch64 every
   time, and the controls are clean on both. R2's and R3's objects are never findings on the
