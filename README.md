@@ -22,21 +22,23 @@ Finding 1 of 1: reference-count contention
 ```
 
 `stinter try --immortal module:NAME` reruns the program at 1, 2, 4, 8 and 16 threads with that
-object's counter switched off and prints both curves. On my machine, for the shared
+object's counter switched off and prints both curves. On my machine (x86-64), for the shared
 `functools.partial` in CPython issue 159157, that took 16 threads from 3.1 million to 290
-million calls a second ([measured](bench/results/README.md)).
+million calls a second ([measured](https://github.com/satchmakua/stinter/blob/main/bench/results/README.md)).
 
 It needs no root, no hardware counters and no special Python build, so it works in containers,
-CI and WSL2. Planned for Linux x86-64 and aarch64, CPython 3.14t and 3.15t, installed from PyPI
-into the free-threaded environment.
+CI and WSL2. It runs on Linux x86-64 and aarch64, CPython 3.14t and 3.15t, installed from PyPI
+into the free-threaded environment. Every speed figure in this README was measured on x86-64;
+on aarch64 Stinter has only been run on a 2-CPU machine, where it names the same object but its
+cost figures are lower and less steady (see Status).
 
-**Status:** early, 2026-12-08. On Linux x86-64, `stinter run` runs a program under the sampler
+**Status:** early, version 0.1.0, 2026-12-16. On Linux x86-64, `stinter run` runs a program under the sampler
 and prints the report: on the reproducer for CPython issue 159157 it is one finding, the partial
 bound to the global `SHARED`, with the line that calls it and `partial_vectorcall`, and on the
 controls (the per-thread fix, a loop over each thread's own data, and CPython's own scaling
 benchmarks) it finds nothing, on 3.14 and 3.15. `stinter try` measures what that finding is
 worth, `stinter curve` how a program scales, and `stinter doctor` checks the interpreter.
-[bench/results](bench/results/README.md) has the benchmark, which one command (`bench/hunt.py`)
+[bench/results](https://github.com/satchmakua/stinter/blob/main/bench/results/README.md) has the benchmark, which one command (`bench/hunt.py`)
 reruns and rewrites: R1 to R3, pydantic, msgspec, Jinja2 and every `ftscalingbench` benchmark on
 3.14 and 3.15, with every finding priced by `try`. In Jinja2 it names MarkupSafe's `Markup`
 class, which every escape takes a reference to through `super()`; making it immortal for the run
@@ -57,19 +59,35 @@ Stinter doesn't measure yet), took 8 threads from 0.83x of one thread to 4.88x (
 CPython 3.15.2, 2026-12-05). aarch64 is built and tested on GitHub's arm64 runner (a 2-CPU
 Neoverse-N2), where the issue 159157 reproducer gets the same finding, at least 7 to 9% of the
 CPU time on those two CPUs (CPython 3.15.2, 2026-12-08); it has no numbers from a larger aarch64
-machine yet. The four wheels (3.14t and 3.15t, x86-64 and aarch64, `manylinux_2_28`) are built
-by the release workflow, each on its own processor, and each is installed with pip in a clean
-container and run before it is kept; none is published yet. Objects are named by matching the ones still alive when the program ends, so naming them
+machine yet, and on those two CPUs the finding sometimes falls just under the 1.5x cost bar
+(1.44x and 1.45x in 2 of 9 runs). The four wheels (3.14t and 3.15t, x86-64 and aarch64,
+`manylinux_2_28`) and the source distribution are built by the release workflow, each wheel
+on its own processor, and each is installed with pip in a clean container and run before it
+is published. Objects are named by matching the ones still alive when the program ends, so naming them
 doesn't change how the program runs: the modern-di reproducer runs within 1% of its own speed
 under Stinter. An object the program drops before it ends has no name unless `--pin` keeps it
 alive, which can change the program's timing (that reproducer runs 50% faster with it), and the
-report says when it was made that way. [ROADMAP.md](ROADMAP.md) has the order.
+report says when it was made that way. [ROADMAP.md](https://github.com/satchmakua/stinter/blob/main/ROADMAP.md) has the order.
 
 ---
 
-## Run it
+## Install
 
-Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs from a checkout.
+Into a free-threaded Python 3.14 or 3.15 on Linux (WSL2 counts):
+
+```bash
+python3.15t -m pip install stinter
+python3.15t -m stinter doctor
+```
+
+There are wheels for x86-64 and aarch64 with glibc 2.28 or newer. Anywhere else pip builds
+from the source distribution, which needs [rustup](https://rustup.rs/). Installed this way,
+each command below is `python -m stinter ...` in place of `uv run python -m stinter ...`.
+
+## Run it from a checkout
+
+Stinter builds on Linux, which includes WSL2. The steps below build it from the repository and
+use the reproducers in `bench/`.
 
 **Prerequisites:** [rustup](https://rustup.rs/) (check: `cargo --version`) and
 [uv](https://docs.astral.sh/uv/) (check: `uv --version`). uv downloads free-threaded Python
@@ -119,7 +137,7 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
    reason a report's figures say "at least". On CPython 3.15.2 it is under 1% of the shared
    drops in the reproducers here and a third to a half in the Jinja2 and pydantic
    benchmarks; on 3.14.10's x86-64 build it is half or more in most of them
-   ([DESIGN.md](DESIGN.md), section 9, has the counts).
+   ([DESIGN.md](https://github.com/satchmakua/stinter/blob/main/DESIGN.md), section 9, has the counts).
 
    On an interpreter Stinter can't profile it says why, ends with `Not ready.` and exits 1:
    a GIL or debug build, a thread started before Stinter, a function it can't patch, or a
@@ -222,7 +240,7 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
 
    Immortal is the experiment, not the fix: it shows what is there to gain. The fix the report
    suggests, a partial per thread, is the program's `perthread` mode, and
-   [bench/results](bench/results/README.md) has both curves.
+   [bench/results](https://github.com/satchmakua/stinter/blob/main/bench/results/README.md) has both curves.
 
 6. Keep a report. `--out` saves what the run found as JSON, and `report` prints it again
    from the file, word for word what the run printed:
@@ -268,7 +286,7 @@ Stinter builds on Linux, which includes WSL2. It is not on PyPI yet, so it runs 
 | `uv run python -m stinter run --origins -- python <program> <arguments>` | The same, then the program once more with tracemalloc on, to say where each finding was created; the second run is not measured |
 | `uv run python -m stinter report <file>` | Print a saved report again; `--all` also lists the objects that were shared but uncontended and the short-lived ones, `--json` prints the document |
 | `uv run python -m stinter try --immortal <module>:<NAME> -- <command with {threads}>` | Measure a program with and without one object's reference count being written |
-| `uv run python bench/r1_partial.py shared 2 8` | Run one reproducer once ([`bench/`](bench/README.md)) |
+| `uv run python bench/r1_partial.py shared 2 8` | Run one reproducer once ([`bench/`](https://github.com/satchmakua/stinter/blob/main/bench/README.md)) |
 | `uv run pytest` | Python tests |
 | `cargo test` | Rust tests (no Python needed) |
 | `uv run ruff check . && uv run ruff format --check .` | Lint and format check |
@@ -290,12 +308,16 @@ To use Python 3.14 instead, put `UV_PYTHON=3.14t` in front of the `uv` commands.
 - **`cargo clippy --all-features` needs a Python to build against.** If it picks the wrong one,
   point it at the environment's: `PYO3_PYTHON=$(uv run which python)`.
 
-- **The release wheels** come from [`.github/workflows/release.yml`](.github/workflows/release.yml),
+- **The release wheels** come from [`.github/workflows/release.yml`](https://github.com/satchmakua/stinter/blob/main/.github/workflows/release.yml),
   started by hand (`gh workflow run release.yml`) or by a `v*` tag. It builds both
   interpreters' wheels in the `manylinux_2_28` image on an x86-64 and an arm64 runner,
   installs each with pip in a clean glibc 2.28 container with no network, runs `doctor` and
-  the first reproducer there, and keeps the wheels as the run's artifacts. It publishes
-  nothing. `uv build --wheel` on your own machine makes a wheel for that machine's C library.
+  the first reproducer there, builds and checks the source distribution, and keeps all five
+  files as the run's artifacts. Started by hand it publishes nothing. Started by a tag such
+  as `v0.1.0`, it then publishes the five files to PyPI through Trusted Publishing, once every
+  check has passed and only if the tag matches the version they were built as (the
+  `version` in `Cargo.toml`). `uv build --wheel` on your own machine makes a wheel for that
+  machine's C library.
 
 ---
 
@@ -313,10 +335,10 @@ A good report includes:
 
 | Doc | What's in it |
 |---|---|
-| [DESIGN.md](DESIGN.md) | The full design and rationale, the single source of truth. |
-| [ROADMAP.md](ROADMAP.md) | The milestone checklist: the plan and what's done. |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Conventions for commits and pull requests. |
-| [`docs/`](docs/) | Longer notes and architecture decisions (ADRs). |
+| [DESIGN.md](https://github.com/satchmakua/stinter/blob/main/DESIGN.md) | The full design and rationale, the single source of truth. |
+| [ROADMAP.md](https://github.com/satchmakua/stinter/blob/main/ROADMAP.md) | The milestone checklist: the plan and what's done. |
+| [CONTRIBUTING.md](https://github.com/satchmakua/stinter/blob/main/CONTRIBUTING.md) | Conventions for commits and pull requests. |
+| [`docs/`](https://github.com/satchmakua/stinter/tree/main/docs) | Longer notes and architecture decisions (ADRs). |
 
 ## Tech stack
 
@@ -326,4 +348,4 @@ tests, Ruff, mypy, pydoclint and Clippy for lint.
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](https://github.com/satchmakua/stinter/blob/main/LICENSE).

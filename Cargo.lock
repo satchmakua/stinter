@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "stinter-tap"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "iced-x86",
  "libc",

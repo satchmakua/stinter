@@ -409,6 +409,12 @@ windows and the drop count were built with the tap in M0.3.
 - [ ] **M4.6 — `stinter 0.1` on PyPI** through Trusted Publishing.
   **Test:** `python3.15t -m pip install stinter` in a clean container, then `stinter run` on R1
   names `SHARED`.
+  Ready to publish 2026-12-16, not published: the version is 0.1.0, and a `v*` tag now runs a
+  `publish` job in `.github/workflows/release.yml` after the four wheels and the source
+  distribution pass their checks. It uploads through Trusted Publishing in the GitHub
+  environment `pypi`, and only if the tag names the version the files were built as. Left
+  before the tag: the pending publisher on PyPI (project `stinter`, owner `satchmakua`,
+  repository `stinter`, workflow `release.yml`, environment `pypi`).
 
 - [ ] **M5 — Hardware ground truth.** `stinter verify` with `perf c2c` and the heap map, on this
   laptop booted into Linux from a USB drive (DESIGN.md §4.5).

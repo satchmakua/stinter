@@ -6,8 +6,11 @@
 # nothing is cross-compiled and nothing runs under emulation. Each is then installed with
 # pip in a clean container that has glibc 2.28, no compiler and no network, and run on a
 # reproducer. The source distribution is built once, checked for what it carries, and
-# built from in the same image. All five files are kept as workflow artifacts. Nothing is
-# published from here.
+# built from in the same image. All five files are kept as workflow artifacts.
+#
+# Started by a v* tag, the run then publishes those five files to PyPI, and only if every
+# job above passed and the tag names the version they carry. Started by hand, it publishes
+# nothing.
 name: Release
 
 on:
@@ -321,3 +324,46 @@ jobs:
           name: sdist
           path: ${{ runner.temp }}/dist/*.tar.gz
           if-no-files-found: error
+
+  # PyPI, through Trusted Publishing: PyPI trusts this file, in this repository, run in the
+  # `pypi` environment, and no token is kept anywhere. Only a v* tag gets here, and only
+  # after all four wheels and the source distribution have passed every check above. A
+  # version on PyPI can't be uploaded twice, so the tag has to name the version the files
+  # were built as before anything is sent.
+  publish:
+    name: publish to PyPI
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [wheels, sdist]
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/project/stinter/
+    permissions:
+      id-token: write  # the short-lived identity PyPI checks; nothing else
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      # Five files, all of this tag's version: v0.1.0 publishes 0.1.0 and nothing else.
+      - name: The tag names the version
+        run: |
+          python3 - "${GITHUB_REF_NAME#v}" dist <<'PY'
+          import sys
+          from pathlib import Path
+
+          version, folder = sys.argv[1], Path(sys.argv[2])
+          names = sorted(path.name for path in folder.iterdir())
+          print("to publish:", *names, sep="\n  ")
+          assert len(names) == 5, names
+          wheels = [name for name in names if name.endswith(".whl")]
+          assert len(wheels) == 4, names
+          for name in wheels:
+              assert name.startswith(f"stinter-{version}-"), (name, version)
+          assert f"stinter-{version}.tar.gz" in names, (names, version)
+          PY
+
+      - uses: pypa/gh-action-pypi-publish@v1.14.3
+        with:
+          packages-dir: dist
