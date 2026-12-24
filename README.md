@@ -31,9 +31,9 @@ in WSL2, CPython 3.15.2).
 It needs no root, no hardware counters and no special Python build, so it works in containers,
 CI and WSL2. It runs on Linux, x86-64 and aarch64, under free-threaded CPython 3.14 and 3.15.
 
-**Use 3.15 if you can.** The x86-64 build of 3.14.10 that uv installs drops many shared references
-in code Stinter can't see, half or more of them in most programs measured here, so a report on it
-can miss what matters: the partial above is one finding on 3.15.2 and none on that build.
+**Use 3.15 if you can.** The x86-64 builds of 3.14 that uv installs drop many shared references in
+code Stinter can't see (on 3.14.10, half or more of them in most programs measured here), so a
+report on one can miss what matters: the partial above is a finding on 3.15 and not there.
 `python -m stinter doctor` says whether yours is such a build.
 
 ---
@@ -74,8 +74,8 @@ every run, and one command, `bench/hunt.py`, repeats them):
 - **Figures are lower bounds,** because of the drops Stinter can't see (above).
 - **aarch64 has only been run on a 2-CPU machine** (GitHub's arm64 runner). It names the same
   object there, but the finding sometimes falls just under the cost bar.
-- **Early software, version 0.1.0.** It has been run on uv's and pypa's builds of CPython 3.14.10
-  and 3.15.2. [ROADMAP.md](https://github.com/satchmakua/stinter/blob/main/ROADMAP.md) has what comes next.
+- **Early software, version 0.1.0.** It has been run on uv's builds of CPython 3.14.10, 3.14.11,
+  3.15.2 and 3.15.3, and on pypa's of 3.14.10 and 3.15.2. [ROADMAP.md](https://github.com/satchmakua/stinter/blob/main/ROADMAP.md) has what comes next.
 
 ---
 
@@ -183,19 +183,20 @@ use the reproducers in `bench/`.
    uv run python -m stinter run -- python bench/r1_partial.py shared 2 16
    ```
 
-   The program's own output comes first, then the report (same machine, 2026-12-05):
+   The program's own output comes first, then the report (same machine, 2026-12-24,
+   with other programs using about a third of it):
 
    ```text
-   calls/s=3.39M  r1_partial shared, 16 threads, 2 s, CPython 3.15.2, GIL off
+   calls/s=2.99M  r1_partial shared, 16 threads, 2 s, CPython 3.15.2, GIL off
 
-   Stinter 0.0.1 · python 3.15.2 free-threaded · 17 threads · 2.2 s · 1 in 64 shared decrements sampled
+   Stinter 0.1.0 · python 3.15.2 free-threaded · 17 threads · 2.3 s · 1 in 64 shared decrements sampled
 
    Finding 1 of 1: reference-count contention
      Object      functools.partial  functools.partial(<function f>, 1)
      Held by     the global SHARED in r1_partial.py, set at line 34
      Shared by   16 threads, two or more of them at once in 100% of 10 ms windows
-     Cost        at least 38% of the threads' CPU time goes to dropping references to it
-                 (1,463 ticks per drop on average; 23 when uncontended on this machine)
+     Cost        at least 36% of the threads' CPU time goes to dropping references to it
+                 (1,571 ticks per drop on average; 24 when uncontended on this machine)
      Touched at  r1_partial.py:54   SHARED()   16 threads   100% of samples   inside C: partial_vectorcall
      Also hot    its .args (tuple (1,)), .func (function f), .keywords (dict {}): same lines
 
@@ -210,7 +211,9 @@ use the reproducers in `bench/`.
      Test  python -m stinter try --immortal r1_partial:SHARED -- python bench/r1_partial.py shared 2 {threads}
 
    Nothing else passed the thresholds. Samples dropped: 0. Thresholds: 200 samples, 2
-   threads, 20% overlap, 1.5x uncontended cost, 1% of CPU time.
+   threads, 20% overlap, 1.5x uncontended cost, 1% of CPU time. Some builds of Python drop
+   part of their shared references where Stinter can't see them; `python -m stinter doctor`
+   checks this one.
    ```
 
    "At least" is meant: the figure counts only the time inside the function that drops a

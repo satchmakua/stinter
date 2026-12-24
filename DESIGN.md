@@ -228,8 +228,8 @@ Versions are the current releases on 2026-12-02.
 
 Free-threaded CPython **3.14** (3.14.0 and later) and **3.15** (3.15.0 and later): the
 `python3.14t` and `python3.15t` builds from python.org, distribution packages, uv and
-conda-forge. The builds it has been run on are uv's and pypa's (the interpreters in the
-`manylinux_2_28` images) of 3.14.10 and 3.15.2; the others are expected to work and untried, and
+conda-forge. The builds it has been run on are uv's of 3.14.10, 3.14.11, 3.15.2 and 3.15.3, and
+pypa's (the interpreters in the `manylinux_2_28` images) of 3.14.10 and 3.15.2; the others are expected to work and untried, and
 `doctor` says whether one can be patched. **3.16** from its first beta (2027-05-04, [PEP 826](https://peps.python.org/pep-0826/)),
 tested against alphas in CI from 3.16.0a3 (2026-12-15).
 
