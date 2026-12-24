@@ -430,6 +430,11 @@ windows and the drop count were built with the tap in M0.3.
 
 ## After v1, in order
 
+- [ ] **M6.5 — Count the inline drops.** Patch each copy of the decrement's loop that `doctor`
+  finds inside another function (DESIGN.md §9), and refuse any copy that can't be patched
+  safely, so a report on 3.14 sees what one on 3.15 does.
+  **Test:** on uv's x86-64 build of 3.14.10, `stinter run` on R1 names `SHARED`. **Number:** the
+  share of shared drops still unseen in each program of DESIGN.md §9's table, before and after.
 - [ ] **M7 — Lock contention** on objects' own mutexes (hook `_PyCriticalSection_BeginSlow`
   and `_PyMutex_LockTimed`). Its reproducer is R2 (`bench/r2_modern_di.py shared`): at its own
   speed its threads wait on the locks that failed lock-free slot reads fall back to
