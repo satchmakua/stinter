@@ -118,7 +118,7 @@ use the reproducers in `bench/`.
    without writing it, then ends with `Ready.` and exit status 0:
 
    ```text
-   Stinter 0.0.1 doctor
+   Stinter 0.1.0 doctor
 
      Interpreter  CPython 3.15.2, free-threaded, GIL off
      Platform     Linux x86_64
@@ -143,8 +143,8 @@ use the reproducers in `bench/`.
    carry a copy of the function Stinter hooks inside a few others (mostly the ones that
    free a list, tuple or dict), and a reference dropped there isn't counted. That is one
    reason a report's figures say "at least". On CPython 3.15.2 it is under 1% of the shared
-   drops in the reproducers here and a third to a half in the Jinja2 and pydantic
-   benchmarks; on 3.14.10's x86-64 build it is half or more in most of them
+   drops in the first two reproducers here, 12% in the third, and a third to a half in the
+   Jinja2 and pydantic benchmarks; on 3.14.10's x86-64 build it is half or more in most of them
    ([DESIGN.md](https://github.com/satchmakua/stinter/blob/main/DESIGN.md), section 9, has the counts).
 
    On an interpreter Stinter can't profile it says why, ends with `Not ready.` and exits 1:
