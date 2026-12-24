@@ -147,8 +147,11 @@ def run(arguments: argparse.Namespace) -> int:
     if arguments.dry_run:
         diagnosis = doctor.gather()
         print("\n".join(diagnosis.lines))
+        rate_problem = _boot.rate_refusal(arguments.rate)
+        if rate_problem is not None:
+            print(f"This command wouldn't be profiled. {rate_problem}")
         print(f"Dry run: nothing was patched, and {shlex.join(command)} was not started.")
-        return 0 if diagnosis.ready else 1
+        return 0 if diagnosis.ready and rate_problem is None else 1
 
     profiling = False
     if reason is None:

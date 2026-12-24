@@ -189,6 +189,25 @@ mod tests {
     }
 
     #[test]
+    fn the_entry_gcc_writes_displaces_mov_and_lea() {
+        // The first 20 bytes in pypa's manylinux builds of 3.14.10 and 3.15.2, as
+        // `stinter doctor` printed them: mov rax,[rdi+16]; lea rdx,[rdi+16]; mov r8,rax;
+        // cmp rax,1; jbe; and the start of a lea.
+        let entry = [
+            0x48, 0x8b, 0x47, 0x10, 0x48, 0x8d, 0x57, 0x10, 0x49, 0x89, 0xc0, 0x48, 0x83, 0xf8,
+            0x01, 0x76, 0x1f, 0x48, 0x8d, 0x48,
+        ];
+        let address = 0x50_0000;
+        let trampoline = address - 0x10_0000;
+        let relocated = relocate(&entry[..16], address, trampoline).unwrap();
+        assert_eq!(relocated.displaced, 8);
+        assert_eq!(relocated.code[..8], entry[..8]);
+        let instructions = decode_all(&relocated.code, trampoline);
+        assert_eq!(instructions.len(), 3);
+        assert_eq!(instructions[2].near_branch_target(), address + 8);
+    }
+
+    #[test]
     fn real_bodies_never_jump_into_the_patch() {
         for (text, address) in BUILDS {
             assert_eq!(check_body(&fixture(text), address, 8), Ok(()));

@@ -184,7 +184,10 @@ jobs:
                 python /bench/r1_partial.py shared 2 "$threads"
             done
           done
-          python /check/named.py "$EXPECT" /tmp/r1-*.json
+          # A run the tap refused saves no report, so six reports mean six profiled runs.
+          reports=(/tmp/r1-*.json)
+          test "${#reports[@]}" -eq 6
+          python /check/named.py "$EXPECT" "${reports[@]}"
           SH
           cat > "$RUNNER_TEMP/check/named.py" <<'PY'
           import json
@@ -325,8 +328,8 @@ jobs:
           path: ${{ runner.temp }}/dist/*.tar.gz
           if-no-files-found: error
 
-  # PyPI, through Trusted Publishing: PyPI trusts this file, in this repository, run in the
-  # `pypi` environment, and no token is kept anywhere. Only a v* tag gets here, and only
+  # PyPI, through Trusted Publishing: PyPI trusts this file, in this repository, and no
+  # token is kept anywhere. Only a v* tag gets here, and only
   # after all four wheels and the source distribution have passed every check above. A
   # version on PyPI can't be uploaded twice, so the tag has to name the version the files
   # were built as before anything is sent.
@@ -335,9 +338,6 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [wheels, sdist]
     runs-on: ubuntu-24.04
-    environment:
-      name: pypi
-      url: https://pypi.org/project/stinter/
     permissions:
       id-token: write  # the short-lived identity PyPI checks; nothing else
     steps:

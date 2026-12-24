@@ -64,7 +64,8 @@ short for `uv run python -m stinter`.
   Passed 2026-12-04 on WSL2 (CPython 3.15.2, Ryzen 9 8940HX): in 1 second at 8 threads the tap
   took 211,207 samples and dropped none; the three most sampled addresses were the partial's
   function, arguments and keywords (about 70,400 samples each, all 8 threads, two or more
-  threads in 119 of 119 windows), and nothing else passed 50. On 3.14.10, where R1 scales, the
+  threads in 119 of 119 windows), and nothing else passed 50. On 3.14.10, whose x86-64
+  build drops the partial inline, out of the tap's sight (DESIGN.md §9), the
   same run took 20 samples; R2 is sampled on both versions.
 
 - [x] **M0.4 — Pinning and resolution.** The hot list and pinning, then at exit: type, holder
@@ -97,7 +98,8 @@ short for `uv run python -m stinter`.
   singleton and the cache entry that holds it are both hot, and DESIGN.md §4.3 lists the one
   under the other; and 13 of the 15 findings sit at 24 ticks a drop, the counter's floor,
   shared but not fought over. Ranking and thinning them needs the calibrated cost, so that
-  part of the Test moved to M1. On 3.14.10 R1 has no finding (it scales there) and R2 has 10,
+  part of the Test moved to M1. On 3.14.10 R1 has no finding (its drops are inline there, DESIGN.md §9)
+  and R2 has 10,
   the singleton third.
 
 - [x] **M0.6 — `stinter try --immortal`, and the real fix.** The immortal experiment
@@ -138,8 +140,8 @@ windows and the drop count were built with the tap in M0.3.
   same day at 9% load, every R2 object's median drop is 24 ticks, the uncontended figure, and
   the sampled objects add up to 9% of the CPU time against 31% with the pin: R2 as it really
   runs spends its time waiting for locks, and at most one object reaches the thresholds. M1.3
-  and M1.4 settle what the report should say about it. On 3.14.10 R1 scales and has no
-  finding, and R2 has one at the edge of the thresholds or none.
+  and M1.4 settle what the report should say about it. On 3.14.10 R1 has no
+  finding (its drops are inline there, DESIGN.md §9), and R2 has one at the edge of the thresholds or none.
 
 - [x] **M1.2 — The JSON report.** `stinter run --out FILE` writes `stinter.report/1`;
   `stinter report FILE [--all] [--json]` prints it again, with the uncontended and short-lived
@@ -411,10 +413,9 @@ windows and the drop count were built with the tap in M0.3.
   names `SHARED`.
   Ready to publish 2026-12-16, not published: the version is 0.1.0, and a `v*` tag now runs a
   `publish` job in `.github/workflows/release.yml` after the four wheels and the source
-  distribution pass their checks. It uploads through Trusted Publishing in the GitHub
-  environment `pypi`, and only if the tag names the version the files were built as. Left
+  distribution pass their checks. It uploads through Trusted Publishing, and only if the tag names the version the files were built as. Left
   before the tag: the pending publisher on PyPI (project `stinter`, owner `satchmakua`,
-  repository `stinter`, workflow `release.yml`, environment `pypi`).
+  repository `stinter`, workflow `release.yml`).
 
 - [ ] **M5 — Hardware ground truth.** `stinter verify` with `perf c2c` and the heap map, on this
   laptop booted into Linux from a USB drive (DESIGN.md §4.5).

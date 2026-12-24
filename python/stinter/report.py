@@ -613,6 +613,13 @@ def others(verdict: Verdict, *, everything: bool = False) -> str | None:
     return f"{' and '.join(counts)} {verb} {LISTED_ABOVE if everything else LISTED_WITH_ALL}."
 
 
+UNSEEN_DROPS = (
+    "Some builds of Python drop part of their shared references where Stinter can't see "
+    "them; `python -m stinter doctor` checks this one."
+)
+"""What every report ends with: an object can be missing from it, or counted low, because
+of how the interpreter was compiled (DESIGN.md §9)."""
+
 PINNED_ANY = "Hot objects were pinned (--pin), which can change how the program runs."
 """What the closing says when every hot object was pinned."""
 
@@ -630,7 +637,8 @@ def closing(
             (``--all``).
 
     Returns:
-        What else was seen, the samples dropped, and the thresholds, as one paragraph.
+        What else was seen, the samples dropped, the thresholds, and what a report can't
+        show, as one paragraph.
     """
     sentences = []
     if verdict.findings:
@@ -665,6 +673,7 @@ def closing(
         sentences.append(PINNED_ANY)
     sentences.append(f"Samples dropped: {dropped:,}.")
     sentences.append(thresholds_text(verdict.thresholds))
+    sentences.append(UNSEEN_DROPS)
     return textwrap.fill(
         " ".join(sentences), width=WIDTH, break_long_words=False, break_on_hyphens=False
     )

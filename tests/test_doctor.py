@@ -163,6 +163,9 @@ def test_an_internal_that_moved_is_the_reason() -> None:
         patch=None,
         code_pages="unknown",
         calibration_calls=0,
+        inline_copies=None,
+        inline_functions=0,
+        inline_unread=None,
     )
     diagnosis = diagnose(SUPPORTED, [HOOK, IMMORTAL], moved)
     assert diagnosis.lines[-1] == "Not ready. This interpreter doesn't export _PyRuntime."
@@ -170,6 +173,7 @@ def test_an_internal_that_moved_is_the_reason() -> None:
     assert "Patch" not in report
     assert "Code pages" not in report
     assert "Timer" not in report
+    assert "Inline drops" not in report
 
 
 def test_a_system_that_forbids_changing_code_is_refused_in_plain_words() -> None:
@@ -192,10 +196,21 @@ def test_a_system_that_forbids_changing_code_is_refused_in_plain_words() -> None
     )
 
 
-def test_code_pages_that_could_not_be_tried_are_said_and_not_refused() -> None:
+def test_code_pages_that_could_not_be_tried_are_refused() -> None:
     diagnosis = diagnose(SUPPORTED, [HOOK, IMMORTAL], examination(code_pages="unknown"))
-    assert diagnosis.ready
+    assert not diagnosis.ready
     assert any(line.startswith("  Code pages   not tried") for line in diagnosis.lines)
+    assert diagnosis.lines[-1] == (
+        "Not ready. The interpreter's file can't be opened and mapped again, so changing "
+        "its code can't be tried on a copy first, and Stinter won't change what it hasn't "
+        "tried."
+    )
+
+
+def test_a_tap_that_would_not_look_is_the_reason() -> None:
+    diagnosis = diagnose(SUPPORTED, [HOOK, IMMORTAL], refused="The tap won't look.")
+    assert not diagnosis.ready
+    assert diagnosis.lines[-1] == "Not ready. The tap won't look."
 
 
 def test_the_interpreters_own_refusal_comes_before_anything_the_tap_found() -> None:

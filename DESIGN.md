@@ -216,7 +216,7 @@ Versions are the current releases on 2026-12-02.
 | Code patching, aarch64 | Hand-written: one `b` to a page mapped within its 128 MB reach, which holds an absolute branch to the hook (`ldr x16, #8; br x16; .quad hook`) and the one displaced instruction, relocated | Fixed-width instructions make this small, and the way back into the function has to be a direct jump: code built with branch protection takes an indirect jump only at a landing pad, and a `ret` used as a jump costs a mispredicted return on every call. frida-gum is the fallback. |
 | Symbols | **object 0.41** and `dl_iterate_phdr` | Turn return addresses into C function names (`partial_vectorcall`) for the report. The loader says which file an address belongs to; the name comes from that file's full symbol table, because `partial_vectorcall` is private to the interpreter and `dladdr` only knows exported names. |
 | Command line, report, experiments | **Python 3.14+**, standard library only (`argparse`, `json`, `ctypes`, `tracemalloc`, `gc`) | Runs inside the target interpreter, so it can look up the objects it found. No dependencies to install into someone's free-threaded environment. |
-| Charts for the benchmark | **matplotlib**, in the `bench` extra only | SVG curves for the README and the results page. |
+| Charts for the benchmark | **matplotlib**, in the `bench` dependency group only | SVG curves for the README and the results page. |
 | Build | **maturin 1.16** | Builds the Rust extension and the Python package into one wheel. |
 | Wheels | `cp314-cp314t` and `cp315-cp315t`, `manylinux_2_28` x86_64 and aarch64 | One wheel per interpreter, built in the `manylinux_2_28` image on a runner of its own processor: never cross-compiled, never under emulation. Not the new free-threaded stable ABI (`abi3t`, [PEP 803](https://docs.python.org/3.15/whatsnew/3.15.html)): the tap depends on per-version internals anyway. |
 | Publishing | PyPI through GitHub Actions Trusted Publishing | No tokens. |
@@ -228,7 +228,9 @@ Versions are the current releases on 2026-12-02.
 
 Free-threaded CPython **3.14** (3.14.0 and later) and **3.15** (3.15.0 and later): the
 `python3.14t` and `python3.15t` builds from python.org, distribution packages, uv and
-conda-forge. **3.16** from its first beta (2027-05-04, [PEP 826](https://peps.python.org/pep-0826/)),
+conda-forge. The builds it has been run on are uv's and pypa's (the interpreters in the
+`manylinux_2_28` images) of 3.14.10 and 3.15.2; the others are expected to work and untried, and
+`doctor` says whether one can be patched. **3.16** from its first beta (2027-05-04, [PEP 826](https://peps.python.org/pep-0826/)),
 tested against alphas in CI from 3.16.0a3 (2026-12-15).
 
 On startup the tap checks `sysconfig.get_config_var("Py_GIL_DISABLED")` and
@@ -295,7 +297,9 @@ all threads together (*measured*):
 | 16 | 3.0M (0.17x) | 149.3M (8.83x) | 182.7M (7.92x) | 105.9M |
 
 The 3.14.10 column was a first run with no warm-up and one second a point, so its single-thread
-figure is low; it shows the shape (3.14 scales, 3.15 doesn't), not a precise ratio. The issue's
+figure is low and its ratios are not to be relied on: measured again with a warm-up and five
+samples a point, R1 on 3.14.10 falls to 0.23x at 16 threads
+([bench/results](bench/results/README.md)). The issue's
 regression reproduces on my machine, and making the one object immortal (by hand, with
 `ctypes` and CPython's internal `_Py_SetImmortal`) takes 16 threads from 3.0M to 182.7M calls a
 second: **61 times the throughput.**
@@ -836,13 +840,20 @@ Finding 1 of 1: reference-count contention
 
 Nothing else passed the thresholds. 3 shared but uncontended objects and 2 short-lived
 objects are listed with --all. Samples dropped: 0. Thresholds: 200 samples, 2 threads,
-20% overlap, 1.5x uncontended cost, 1% of CPU time.
+20% overlap, 1.5x uncontended cost, 1% of CPU time. Some builds of Python drop part of
+their shared references where Stinter can't see them; `python -m stinter doctor` checks
+this one.
 ```
 
 When nothing passes: "No reference-count contention found. If the program still doesn't scale,
 look at lock waits (samply shows time in `_PyMutex_LockTimed` and `_PyCriticalSection_BeginSlow`)
 and at work that isn't parallel." A tool that says "nothing here" plainly is as useful as one
 that finds something.
+
+**Every report ends with what it can't show.** The last sentence says that some builds of Python
+drop part of their shared references where Stinter can't see them, and that `doctor` checks this
+one (section 9). It is the same in every report: `run` doesn't read the interpreter's file, and
+on 3.14.10 a report that finds nothing would mislead without it.
 
 **The wording follows what was measured.** "Why" says threads, not cores, because threads are
 what the tap counts; it says "this object's fields" when the samples were of the fields and
@@ -1024,7 +1035,7 @@ Experiment only: the object is never freed. The fixes listed in the report get t
 ```
 
 (*Measured* on R1 on 2026-12-04, CPython 3.15.2, in millions of calls a second;
-[bench/results](bench/results/README.md) has the run.) Without `--rate` the two columns are
+[bench/results](bench/results/2026-12-04.md) has the run.) Without `--rate` the two columns are
 seconds of wall time and the gain is before over immortal; for a program that runs for a set
 time and prints its rate that says nothing, and `try` says to add `--rate`.
 
@@ -1064,7 +1075,8 @@ immortal and the run fails with that reason, never with a curve that looks like 
   written, and is then refused when it asks to be executable again, which would leave the
   interpreter with a page of code it can't run. So before the patch, and in `doctor`, the tap
   does the same three steps to a second, private mapping of that page of the interpreter's
-  file, which nothing executes, and refuses if any step fails. It is tested against the
+  file, which nothing executes, and refuses if any step fails or the file can't be opened and
+  mapped again to try them. It is tested against the
   kernel's own switch for this, `PR_SET_MDWE`
   ([prctl(2)](https://man7.org/linux/man-pages/man2/PR_SET_MDWE.2const.html), Linux 6.3),
   turned on in a child process.
@@ -1230,18 +1242,19 @@ time.
   and a build optimised across the whole interpreter may put the function's loop into the
   caller instead, where the hook never sees it. In 3.15.2 the hook saw all three objects of R1
   at the expected rate (*measured* with the uprobe: about 1.27 million calls each in 2
-  seconds), but that is one program. → M1 compares Stinter's counts with the cross-core fill
-  counter on every reproducer, and `doctor` reads the interpreter's file and looks in every
+  seconds), but that is one program. → `doctor` reads the interpreter's file and looks in every
   function it names for the shape of that loop: 4 subtracted from a register and a register
   compared with 2 (or 1), within 12 instructions before a compare-and-swap of the word at
-  offset 16. On x86-64 the compare-and-swap is `lock cmpxchg`; on aarch64 it is the `cas`
+  offset 16. On x86-64 the compare-and-swap is `lock cmpxchg`, on the word itself or
+  through a register that was pointed at it, as GCC writes it; on aarch64 it is the `cas`
   instruction, the store of a load-and-store-exclusive pair, or a call to one of the
   compiler's `__aarch64_cas8_*` helpers, which is what the builds uv installs use. An
   increment adds where this subtracts, and the interpreter's other compare-and-swaps of that
   word don't test it against 2 first, so neither matches. `doctor` names the functions that have
   the shape and still ends `Ready.`, with the blind spot said after it. It is a search for a
   shape, not a proof: a copy compiled some other way is missed, so "none found" means that
-  and no more.
+  and no more. A stripped interpreter names only the functions it exports, and the ones that
+  carry the loop are mostly not exported, so there `doctor` says it didn't look.
 
   It does happen, in every build read so far. *Measured* on 2026-12-08 with `doctor` on the
   four builds uv installs, and checked against the disassembly in `tuple_dealloc` and

@@ -307,6 +307,10 @@ impl Internals {
     }
 }
 
+/// Why [`start`] won't patch when [`install::code_pages`] couldn't find out.
+const CODE_PAGES_UNTRIED: &str = "the interpreter's file can't be opened and mapped again, \
+     so changing its code can't be tried on a copy first";
+
 /// Why the tap won't patch on a system that refused to change a copy of the code.
 fn code_pages_refusal(step: &str, errno: i32) -> String {
     format!(
@@ -340,15 +344,18 @@ pub struct Examination {
     /// The timer, when the function could be found to time.
     pub timer: Option<Timer>,
     /// The functions of the interpreter's file that hold a copy of the decrement the
-    /// hook can't see, or why the file wasn't read (DESIGN.md §9).
-    pub inline: Result<Scan, Unread>,
+    /// hook can't see, or why the file wasn't read (DESIGN.md §9). None when it wasn't
+    /// looked for, because an internal is missing.
+    pub inline: Option<Result<Scan, Unread>>,
 }
 
 /// Checks everything [`start`] checks and works the patch out, and writes nothing: the
 /// nearby page is built, read back and unmapped, and the function is never touched.
 ///
 /// The uncontended decrement is timed on `probe` through the function itself, which is
-/// still as the interpreter built it; `probe`'s count ends where it began.
+/// still as the interpreter built it; `probe`'s count ends where it began. Without a
+/// `probe` nothing is timed: the caller has found that an object's shared count isn't
+/// where the decrement would change it.
 ///
 /// # Errors
 ///
@@ -357,9 +364,10 @@ pub struct Examination {
 ///
 /// # Safety
 ///
-/// As for [`start`]: `probe` must be a live free-threaded Python object that the caller
-/// holds a reference to for the whole call and that no other thread can reach.
-pub unsafe fn examine(probe: *mut u8) -> Result<Examination, String> {
+/// As for [`start`]: `probe`, if there is one, must be a live free-threaded Python
+/// object that the caller holds a reference to for the whole call and that no other
+/// thread can reach.
+pub unsafe fn examine(probe: Option<*mut u8>) -> Result<Examination, String> {
     let stage = lock(&STAGE);
     if !matches!(*stage, Stage::Never) {
         return Err("the tap has already been started once in this process".into());
@@ -374,7 +382,7 @@ pub unsafe fn examine(probe: *mut u8) -> Result<Examination, String> {
                 patch: None,
                 code_pages: CodePages::Unknown,
                 timer: None,
-                inline: Err(Unread::NoFile),
+                inline: None,
             });
         }
     };
@@ -392,23 +400,28 @@ pub unsafe fn examine(probe: *mut u8) -> Result<Examination, String> {
     // object and returns nothing, so whatever the return register holds is ignored.
     let decrement =
         unsafe { std::mem::transmute::<usize, extern "C" fn(*mut u8) -> u64>(internals.target) };
-    let began = Clocks::now();
-    // SAFETY: the caller vouches for `probe`, and `decrement` is the interpreter's own
-    // `_Py_DecRefShared`.
-    let costs = unsafe { calibrate::measure(decrement, probe, calibrate::CALLS) };
-    let (_, ticks_per_second) = Clocks::now().since(began);
+    let timer = probe.map(|probe| {
+        let began = Clocks::now();
+        // SAFETY: the caller vouches for `probe`, and `decrement` is the interpreter's
+        // own `_Py_DecRefShared`.
+        let costs = unsafe { calibrate::measure(decrement, probe, calibrate::CALLS) };
+        let (_, ticks_per_second) = Clocks::now().since(began);
+        Timer {
+            ticks_per_second,
+            calibration: costs.calibration(ceiling_ticks(ticks_per_second)),
+        }
+    });
     Ok(Examination {
         threads,
         internals: None,
         patch: Some(patch),
         code_pages: install::code_pages(internals.target),
-        timer: Some(Timer {
-            ticks_per_second,
-            calibration: costs.calibration(ceiling_ticks(ticks_per_second)),
-        }),
-        inline: file_of(internals.target)
-            .ok_or(Unread::NoFile)
-            .and_then(|path| scan::scan_file(&path)),
+        timer,
+        inline: Some(
+            file_of(internals.target)
+                .ok_or(Unread::NoFile)
+                .and_then(|path| scan::scan_file(&path)),
+        ),
     })
 }
 
@@ -468,9 +481,12 @@ pub unsafe fn start(rate: u32, pin: Pin, probe: *mut u8) -> Result<(), String> {
     } = Internals::find()?;
     // The patch writes to the function's page and then makes it executable again. A
     // system that forbids the second step would leave the interpreter with a page it
-    // can't run, so it is tried on a copy first (DESIGN.md §6.7).
-    if let CodePages::Refused { step, errno } = install::code_pages(target) {
-        return Err(code_pages_refusal(step, errno));
+    // can't run, so it is tried on a copy first, and a page that can't be tried isn't
+    // patched (DESIGN.md §6.7).
+    match install::code_pages(target) {
+        CodePages::Changeable => {}
+        CodePages::Refused { step, errno } => return Err(code_pages_refusal(step, errno)),
+        CodePages::Unknown => return Err(CODE_PAGES_UNTRIED.into()),
     }
     let pool = Pool::new(MAX_RINGS, CAPACITY)
         .map_err(|errno| format!("can't reserve memory for the sample buffers (errno {errno})"))?;
@@ -493,8 +509,10 @@ pub unsafe fn start(rate: u32, pin: Pin, probe: *mut u8) -> Result<(), String> {
     };
     PINNING.store(pin != Pin::Never, Ordering::Relaxed);
     hook::set_pin_any(pin == Pin::Any);
-    hook::arm(state, prepared.original(), prepared.call())
-        .map_err(|_| String::from("the hook was already armed in this process"))?;
+    if hook::arm(state, prepared.original(), prepared.call()).is_err() {
+        prepared.discard();
+        return Err("the hook was already armed in this process".into());
+    }
     let decrement =
         hook::original().ok_or_else(|| String::from("the hook lost the original function"))?;
     let began = Clocks::now();
@@ -516,7 +534,7 @@ pub unsafe fn start(rate: u32, pin: Pin, probe: *mut u8) -> Result<(), String> {
     unsafe { libc::pthread_atfork(None, None, Some(in_forked_child)) };
     hook::set_active(true);
     let stop = Arc::new(AtomicBool::new(false));
-    let collector = {
+    let spawned = {
         let stop = Arc::clone(&stop);
         thread::Builder::new()
             .name("stinter-collector".into())
@@ -525,10 +543,20 @@ pub unsafe fn start(rate: u32, pin: Pin, probe: *mut u8) -> Result<(), String> {
                     collect(state, &stop);
                 }
             })
-            .map_err(|problem| {
-                hook::set_active(false);
-                format!("can't start the collector thread: {problem}")
-            })?
+    };
+    let collector = match spawned {
+        Ok(collector) => collector,
+        Err(problem) => {
+            hook::set_active(false);
+            // SAFETY: no thread was started, so this is still the only one and nothing
+            // else can be running the function's first bytes.
+            let restored = unsafe { patch.remove() };
+            let left = match restored {
+                Ok(()) => String::new(),
+                Err(refusal) => format!(", and {HOOK_TARGET} can't be put back: {refusal}"),
+            };
+            return Err(format!("can't start the collector thread: {problem}{left}"));
+        }
     };
     *stage = Stage::Running {
         stop,
@@ -547,6 +575,10 @@ pub unsafe fn start(rate: u32, pin: Pin, probe: *mut u8) -> Result<(), String> {
 /// it out would need every other thread stopped. Returns whether the tap was running.
 pub fn stop() -> bool {
     let mut stage = lock(&STAGE);
+    // Looked at before it is taken: a tap that has stopped stays stopped.
+    if !matches!(*stage, Stage::Running { .. }) {
+        return false;
+    }
     let Stage::Running {
         stop,
         collector,

@@ -184,7 +184,7 @@ mod tap_module {
     /// hooked function: `inline_copies` (a list of function name and how many
     /// compare-and-swaps in it have the shape, or None when the file wasn't read),
     /// `inline_functions` (how many functions were read) and `inline_unread` (why it
-    /// wasn't, else None). Raises `RuntimeError` when the tap has already been started.
+    /// wasn't; None when it was, and when a `problem` stopped the look before it). Raises `RuntimeError` when the tap has already been started.
     /// See [`crate::tap::examine`].
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     #[pyfunction]
@@ -193,9 +193,12 @@ mod tap_module {
 
         let header = shared_count_is_where_expected(py);
         let probe = PyList::empty(py);
+        // With the shared count somewhere else, timing the decrement would write over
+        // another word of the header, so there is nothing to time it on.
+        let timed = header.then(|| probe.as_ptr().cast());
         // SAFETY: `probe` is a live object this thread holds a reference to until the
         // call returns, and no other thread can reach it.
-        let found = unsafe { crate::tap::examine(probe.as_ptr().cast()) }
+        let found = unsafe { crate::tap::examine(timed) }
             .map_err(pyo3::exceptions::PyRuntimeError::new_err)?;
         let result = PyDict::new(py);
         result.set_item("threads", found.threads)?;
@@ -250,7 +253,7 @@ mod tap_module {
             timer.map_or(0, |timer| timer.calibration.calls),
         )?;
         match found.inline {
-            Ok(scan) => {
+            Some(Ok(scan)) => {
                 let copies: Vec<(String, usize)> = scan
                     .copies
                     .into_iter()
@@ -260,10 +263,11 @@ mod tap_module {
                 result.set_item("inline_functions", scan.functions)?;
                 result.set_item("inline_unread", py.None())?;
             }
-            Err(unread) => {
+            unread => {
+                let why = unread.and_then(Result::err).map(|why| why.to_string());
                 result.set_item("inline_copies", py.None())?;
                 result.set_item("inline_functions", 0)?;
-                result.set_item("inline_unread", unread.to_string())?;
+                result.set_item("inline_unread", why)?;
             }
         }
         Ok(result)

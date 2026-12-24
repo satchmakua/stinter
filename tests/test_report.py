@@ -64,7 +64,9 @@ Finding 1 of 1: reference-count contention
         worth reporting to CPython.
 
 Nothing else passed the thresholds. Samples dropped: 0. Thresholds: 200 samples, 2
-threads, 20% overlap, 1.5x uncontended cost, 1% of CPU time."""
+threads, 20% overlap, 1.5x uncontended cost, 1% of CPU time. Some builds of Python drop
+part of their shared references where Stinter can't see them; `python -m stinter doctor`
+checks this one."""
 
 NOTHING = """\
 Stinter 0.1 · python 3.15.2 free-threaded · 16 threads · 12.4 s · 1 in 64 shared decrements sampled
@@ -72,7 +74,9 @@ Stinter 0.1 · python 3.15.2 free-threaded · 16 threads · 12.4 s · 1 in 64 sh
 No reference-count contention found. If the program still doesn't scale, look at lock
 waits (samply shows time in `_PyMutex_LockTimed` and `_PyCriticalSection_BeginSlow`) and
 at work that isn't parallel. Samples dropped: 0. Thresholds: 200 samples, 2 threads, 20%
-overlap, 1.5x uncontended cost, 1% of CPU time."""
+overlap, 1.5x uncontended cost, 1% of CPU time. Some builds of Python drop part of their
+shared references where Stinter can't see them; `python -m stinter doctor` checks this
+one."""
 
 
 def test_one_finding_reads_as_the_design_has_it() -> None:
@@ -106,7 +110,9 @@ def test_the_closing_counts_what_all_would_list() -> None:
     assert report.closing(verdict, dropped=1234) == (
         "Nothing else passed the thresholds. 1 shared but uncontended object and 1 short-lived\n"
         "object are listed with --all. Samples dropped: 1,234. Thresholds: 200 samples, 2\n"
-        "threads, 20% overlap, 1.5x uncontended cost, 1% of CPU time."
+        "threads, 20% overlap, 1.5x uncontended cost, 1% of CPU time. Some builds of Python drop\n"
+        "part of their shared references where Stinter can't see them; `python -m stinter doctor`\n"
+        "checks this one."
     )
     # A report that lists them says so, and doesn't send the reader to an option.
     listed = " ".join(report.closing(verdict, dropped=0, everything=True).split())
@@ -161,7 +167,9 @@ Short-lived 1 of 1
 
 Nothing else passed the thresholds. 1 shared but uncontended object and 1 short-lived
 object are listed above. Samples dropped: 0. Thresholds: 200 samples, 2 threads, 20%
-overlap, 1.5x uncontended cost, 1% of CPU time."""
+overlap, 1.5x uncontended cost, 1% of CPU time. Some builds of Python drop part of their
+shared references where Stinter can't see them; `python -m stinter doctor` checks this
+one."""
 
 
 def test_all_lists_the_rest_after_the_findings() -> None:

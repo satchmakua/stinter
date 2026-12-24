@@ -30,7 +30,7 @@ pytestmark = pytest.mark.skipif(
 )
 only_3_15 = pytest.mark.skipif(
     sys.version_info < (3, 15),
-    reason="CPython issue 159157 is a 3.15 regression: on 3.14 R1's partial isn't fought over",
+    reason="the tap sees R1 on 3.15; on 3.14's x86-64 build R1's drops are inline, unseen",
 )
 # How hard the threads fight is the machine's to say. With few cores a drop can cost about
 # what an uncontended one does, and then nothing passes the cost thresholds.
@@ -250,6 +250,20 @@ def test_a_tap_that_cannot_start_leaves_the_program_running_unprofiled() -> None
         "Not profiling. The sampling rate must be between 1 and 1000000, not 0. "
         "The program runs as it would without Stinter."
     )
+
+
+def test_a_negative_rate_is_refused_like_any_other_out_of_range() -> None:
+    result = stinter_run("--rate", "-1", "--", sys.executable, "-c", "print('ran')")
+    assert result.returncode == 0
+    assert result.stdout == "ran\n"
+    assert "The sampling rate must be between 1 and 1000000, not -1." in result.stderr
+
+
+def test_a_dry_run_says_when_the_rate_would_be_refused() -> None:
+    result = stinter_run("--dry-run", "--rate", "0", "--", sys.executable, "-c", "print('ran')")
+    assert result.returncode == 1
+    assert "The sampling rate must be between 1 and 1000000, not 0." in result.stdout
+    assert "ran\n" not in result.stdout.splitlines(keepends=True)
 
 
 @only_3_15

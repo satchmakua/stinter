@@ -194,7 +194,11 @@ def examined(examination: Examination, started: int) -> tuple[list[str], str | N
         )
     elif patch is not None:
         lines.append(
-            "  Code pages   not tried: the interpreter's file isn't there to map a copy from"
+            "  Code pages   not tried: the interpreter's file can't be opened and mapped again"
+        )
+        reasons.append(
+            "The interpreter's file can't be opened and mapped again, so changing its code "
+            "can't be tried on a copy first, and Stinter won't change what it hasn't tried."
         )
 
     if examination["calibration_calls"]:
@@ -214,6 +218,7 @@ def diagnose(
     symbols: Sequence[Symbol],
     examination: Examination | None = None,
     started: int = 1,
+    refused: str | None = None,
 ) -> Diagnosis:
     """Turn interpreter facts, symbol lookups and the tap's dry run into a verdict.
 
@@ -223,6 +228,8 @@ def diagnose(
         examination: What the tap found when it worked the patch out without writing
             it, or None when it wasn't asked: the interpreter is refused before that.
         started: How many threads Python knows it started, the main thread included.
+        refused: Why the tap wouldn't look at this process, or None when it did or
+            wasn't asked.
 
     Returns:
         The report lines and whether the interpreter is ready. It is not ready when
@@ -258,6 +265,8 @@ def diagnose(
         lines.extend(found)
         if reason is None:
             reason = obstacle
+    if reason is None:
+        reason = refused
     lines.append("")
 
     if reason is not None:
@@ -282,9 +291,13 @@ def gather() -> Diagnosis:
     interpreter = current()
     symbols = [probe(HOOK_TARGET), probe(IMMORTALIZER)]
     examination = None
+    refused = None
     if refusal(interpreter) is None and all(symbol.found for symbol in symbols):
-        examination = _boot.examine()
-    return diagnose(interpreter, symbols, examination, threading.active_count())
+        try:
+            examination = _boot.examine()
+        except _boot.TapRefused as problem:
+            refused = str(problem)
+    return diagnose(interpreter, symbols, examination, threading.active_count(), refused)
 
 
 def run() -> int:

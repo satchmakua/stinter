@@ -4,6 +4,7 @@ Each test runs a fresh interpreter, because a process starts the tap at most onc
 """
 
 import json
+import os
 import platform
 import re
 import subprocess
@@ -74,7 +75,7 @@ print(json.dumps({"scope": id(Scope.APP), "snapshot": _boot.snapshot(8)}))
 
 @pytest.mark.skipif(
     sys.version_info < (3, 15),
-    reason="CPython issue 159157 is a 3.15 regression: on 3.14 R1 scales and nothing is shared",
+    reason="the tap sees R1 on 3.15; on 3.14's x86-64 build R1's drops are inline, unseen",
 )
 def test_the_tap_names_the_addresses_r1_contends_on() -> None:
     seen = under_tap("shared", 8)
@@ -186,13 +187,46 @@ try:
 except _boot.TapRefused as refused:
     print(refused)
 print(_boot.snapshot()["running"], _boot.stop(), _boot.stop())
+print(_boot.snapshot()["rate"])
+try:
+    _boot.examine()
+except _boot.TapRefused as refused:
+    print(refused)
 """
     result = python("-c", program)
     assert result.returncode == 0, result.stderr
     assert result.stdout.splitlines() == [
         "The tap has already been started once in this process.",
         "True True False",
+        "8",
+        "The tap has already been started once in this process.",
     ]
+
+
+def test_a_tap_that_cannot_start_its_collector_takes_the_patch_out() -> None:
+    # A thread stack larger than the address space: the system refuses the thread, after
+    # the patch is written.
+    program = """
+from stinter import _boot
+before = _boot.probe(_boot.HOOK_TARGET).entry
+try:
+    _boot.start()
+except _boot.TapRefused as refused:
+    print(refused)
+print(_boot.probe(_boot.HOOK_TARGET).entry == before)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", program],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "RUST_MIN_STACK": str(1 << 50)},
+    )
+    assert result.returncode == 0, result.stderr
+    said, untouched = result.stdout.splitlines()
+    assert said.startswith("Can't start the collector thread: ")
+    assert "put back" not in said
+    assert untouched == "True"
 
 
 def test_a_forked_child_records_nothing() -> None:

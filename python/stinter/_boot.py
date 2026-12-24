@@ -150,6 +150,27 @@ PIN_NEVER = "never"
 """Take no reference to any object."""
 
 
+MAX_RATE = 1_000_000
+"""The sparsest sampling the tap takes: 1 call in this many."""
+
+
+def rate_refusal(rate: int) -> str | None:
+    """Say why the tap wouldn't take a sampling rate.
+
+    Checked here and not only in the tap, which reads the rate as a 32-bit number and
+    can't be handed a negative one to refuse.
+
+    Args:
+        rate: Sample 1 call in this many.
+
+    Returns:
+        The reason, or None when the rate is one the tap takes.
+    """
+    if 1 <= rate <= MAX_RATE:
+        return None
+    return f"The sampling rate must be between 1 and {MAX_RATE}, not {rate}."
+
+
 def start(rate: int = DEFAULT_RATE, *, pin: str = PIN_HARMLESS) -> None:
     """Start sampling the interpreter's shared reference-count decrements.
 
@@ -168,6 +189,9 @@ def start(rate: int = DEFAULT_RATE, *, pin: str = PIN_HARMLESS) -> None:
     begin = getattr(_tap, "start", None)
     if begin is None:
         raise TapRefused(UNSUPPORTED_PROCESSOR)
+    refused = rate_refusal(rate)
+    if refused is not None:
+        raise TapRefused(refused)
     try:
         begin(rate, pin)
     except RuntimeError as reason:

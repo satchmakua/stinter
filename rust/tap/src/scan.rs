@@ -64,6 +64,10 @@ pub enum Unread {
     Processor,
     /// The file names none of its functions.
     NoFunctions,
+    /// The file names only the functions it exports, as a stripped one does. The
+    /// functions that carry the loop in the builds read so far are mostly not exported,
+    /// so finding none among the rest would say nothing.
+    OnlyExported,
 }
 
 impl std::fmt::Display for Unread {
@@ -72,6 +76,7 @@ impl std::fmt::Display for Unread {
             Self::NoFile => "the interpreter's file can't be read",
             Self::Processor => "this build of the tap can't read that processor's code",
             Self::NoFunctions => "the interpreter's file names none of its functions",
+            Self::OnlyExported => "the interpreter's file names only the functions it exports",
         })
     }
 }
@@ -194,15 +199,31 @@ pub mod x86_64 {
             && (has_immediate(instruction, 2) || has_immediate(instruction, 1))
     }
 
-    /// `lock cmpxchg [r + 16], r`, on 64-bit registers.
-    fn swaps_the_shared_count(instruction: &Instruction) -> bool {
+    /// `lea base, [r + 16]`: the address of the word at offset 16, put in `base`.
+    fn points_at_sixteen(instruction: &Instruction, base: Register) -> bool {
+        instruction.mnemonic() == Mnemonic::Lea
+            && instruction.op0_register() == base
+            && instruction.memory_base().is_gpr64()
+            && instruction.memory_index() == Register::None
+            && instruction.memory_displacement64() == 16
+    }
+
+    /// `lock cmpxchg [r + 16], r`, on 64-bit registers, or `lock cmpxchg [r], r` where an
+    /// instruction in `before` pointed `r` at offset 16, which is how GCC writes it.
+    fn swaps_the_shared_count(instruction: &Instruction, before: &VecDeque<Instruction>) -> bool {
         instruction.mnemonic() == Mnemonic::Cmpxchg
             && instruction.has_lock_prefix()
             && instruction.op_kind(0) == OpKind::Memory
             && instruction.memory_base().is_gpr64()
             && instruction.memory_index() == Register::None
-            && instruction.memory_displacement64() == 16
             && is_wide_register(instruction, 1)
+            && match instruction.memory_displacement64() {
+                16 => true,
+                0 => before
+                    .iter()
+                    .any(|earlier| points_at_sixteen(earlier, instruction.memory_base())),
+                _ => false,
+            }
     }
 
     /// The offsets in `code` of the compare-and-swaps that have the decrement's shape.
@@ -216,7 +237,7 @@ pub mod x86_64 {
         let mut instruction = Instruction::default();
         while decoder.can_decode() {
             decoder.decode_out(&mut instruction);
-            if swaps_the_shared_count(&instruction)
+            if swaps_the_shared_count(&instruction, &before)
                 && before.iter().any(subtracts_four)
                 && before.iter().any(compares_with_two)
             {
@@ -256,19 +277,29 @@ fn sites(
 /// # Errors
 ///
 /// [`Unread`] when the bytes aren't an object file for a processor this build reads,
-/// or the file names no functions to read.
+/// or the file names no functions to read, or only the ones it exports.
 pub fn scan_bytes(bytes: &[u8]) -> Result<Scan, Unread> {
     let file = object::File::parse(bytes).map_err(|_| Unread::NoFile)?;
     let architecture = file.architecture();
     if sites(architecture, &[], 0, &|_| false).is_none() {
         return Err(Unread::Processor);
     }
+    let named = |symbol: &object::Symbol<'_, '_>| {
+        symbol.kind() == SymbolKind::Text && symbol.size() > 0 && symbol.section_index().is_some()
+    };
+    if !file.symbols().any(|symbol| named(&symbol)) {
+        return Err(if file.dynamic_symbols().any(|symbol| named(&symbol)) {
+            Unread::OnlyExported
+        } else {
+            Unread::NoFunctions
+        });
+    }
     // Every function the file names, once per address: a file's full table and its
     // exported one repeat each other.
     let mut functions: Vec<(u64, u64, &str, object::SectionIndex)> = file
         .symbols()
         .chain(file.dynamic_symbols())
-        .filter(|symbol| symbol.kind() == SymbolKind::Text && symbol.size() > 0)
+        .filter(named)
         .filter_map(|symbol| {
             Some((
                 symbol.address(),
@@ -280,9 +311,6 @@ pub fn scan_bytes(bytes: &[u8]) -> Result<Scan, Unread> {
         .collect();
     functions.sort_unstable_by_key(|function| (function.0, function.2.len()));
     functions.dedup_by_key(|function| function.0);
-    if functions.is_empty() {
-        return Err(Unread::NoFunctions);
-    }
     let helpers: Vec<u64> = functions
         .iter()
         .filter(|function| function.2.starts_with("__aarch64_cas8_"))
@@ -485,9 +513,47 @@ mod tests {
         assert_eq!(x86_64::copies(&with_sub, 0x1000), [15]);
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn a_swap_through_a_pointer_to_the_shared_count_is_a_copy() {
+        // GCC's way: mov rax,[rdi+16]; lea rdx,[rdi+16]; cmp rax,1; lea rcx,[rax-4];
+        // lock cmpxchg [rdx],rcx.
+        let decrement = [
+            0x48, 0x8b, 0x47, 0x10, 0x48, 0x8d, 0x57, 0x10, 0x48, 0x83, 0xf8, 0x01, 0x48, 0x8d,
+            0x48, 0xfc, 0xf0, 0x48, 0x0f, 0xb1, 0x0a,
+        ];
+        assert_eq!(x86_64::copies(&decrement, 0x1000), [16]);
+        // lea rdx,[rdi+24]: a pointer to another word.
+        let mut elsewhere = decrement;
+        elsewhere[7] = 0x18;
+        assert_eq!(x86_64::copies(&elsewhere, 0x1000), NONE);
+        // lea rsi,[rdi+16]: a pointer the swap doesn't go through.
+        let mut another = decrement;
+        another[6] = 0x77;
+        assert_eq!(x86_64::copies(&another, 0x1000), NONE);
+    }
+
     #[test]
     fn bytes_that_are_not_an_object_file_are_not_read() {
         assert_eq!(scan_bytes(b"not an object file"), Err(Unread::NoFile));
+    }
+
+    #[test]
+    fn a_file_that_names_only_its_exports_is_not_looked_through() {
+        // The C library, with its full symbol table taken away if it came with one: every
+        // section header of type SHT_SYMTAB (2) becomes SHT_NULL (0).
+        let path = crate::symbols::file_of(libc::getpid as *const () as usize).unwrap();
+        let mut bytes = fs::read(path).unwrap();
+        let word =
+            |bytes: &[u8], at: usize| usize::from(bytes[at]) | usize::from(bytes[at + 1]) << 8;
+        let table = usize::try_from(u64::from_le_bytes(bytes[0x28..0x30].try_into().unwrap()));
+        let (table, size, count) = (table.unwrap(), word(&bytes, 0x3a), word(&bytes, 0x3c));
+        for header in (0..count).map(|index| table + index * size) {
+            if bytes[header + 4..header + 8] == [2, 0, 0, 0] {
+                bytes[header + 4] = 0;
+            }
+        }
+        assert_eq!(scan_bytes(&bytes), Err(Unread::OnlyExported));
     }
 
     #[test]

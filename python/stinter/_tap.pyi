@@ -140,7 +140,8 @@ class Examination(TypedDict):
             one, that hold a copy of the decrement's loop, each with how many
             compare-and-swaps in it have the shape; None when the file wasn't read.
         inline_functions: How many functions were read.
-        inline_unread: Why the file wasn't read, or None.
+        inline_unread: Why the file wasn't read; None when it was, and when a `problem`
+            stopped the look before it.
     """
 
     threads: int | None

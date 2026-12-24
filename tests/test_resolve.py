@@ -417,7 +417,7 @@ def line_of(file: Path, text: str) -> int:
 @needs_the_tap
 @pytest.mark.skipif(
     sys.version_info < (3, 15),
-    reason="CPython issue 159157 is a 3.15 regression: on 3.14 R1 scales and nothing is shared",
+    reason="the tap sees R1 on 3.15; on 3.14's x86-64 build R1's drops are inline, unseen",
 )
 def test_r1_resolves_to_the_partial_bound_to_shared() -> None:
     source = BENCH / "r1_partial.py"

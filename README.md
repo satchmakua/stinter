@@ -22,52 +22,60 @@ Finding 1 of 1: reference-count contention
 ```
 
 `stinter try --immortal module:NAME` reruns the program at 1, 2, 4, 8 and 16 threads with that
-object's counter switched off and prints both curves. On my machine (x86-64), for the shared
-`functools.partial` in CPython issue 159157, that took 16 threads from 3.1 million to 290
-million calls a second ([measured](https://github.com/satchmakua/stinter/blob/main/bench/results/README.md)).
+object's counter switched off and prints both curves. For the shared `functools.partial` in
+[CPython issue 159157](https://github.com/python/cpython/issues/159157), that took 16 threads
+from 3.1 million to 290 million calls a second
+([measured](https://github.com/satchmakua/stinter/blob/main/bench/results/2026-12-04.md) on a Ryzen 9 8940HX
+in WSL2, CPython 3.15.2).
 
 It needs no root, no hardware counters and no special Python build, so it works in containers,
-CI and WSL2. It runs on Linux x86-64 and aarch64, CPython 3.14t and 3.15t, installed from PyPI
-into the free-threaded environment. Every speed figure in this README was measured on x86-64;
-on aarch64 Stinter has only been run on a 2-CPU machine, where it names the same object but its
-cost figures are lower and less steady (see Status).
+CI and WSL2. It runs on Linux, x86-64 and aarch64, under free-threaded CPython 3.14 and 3.15.
 
-**Status:** early, version 0.1.0, 2026-12-16. On Linux x86-64, `stinter run` runs a program under the sampler
-and prints the report: on the reproducer for CPython issue 159157 it is one finding, the partial
-bound to the global `SHARED`, with the line that calls it and `partial_vectorcall`, and on the
-controls (the per-thread fix, a loop over each thread's own data, and CPython's own scaling
-benchmarks) it finds nothing, on 3.14 and 3.15. `stinter try` measures what that finding is
-worth, `stinter curve` how a program scales, and `stinter doctor` checks the interpreter.
-[bench/results](https://github.com/satchmakua/stinter/blob/main/bench/results/README.md) has the benchmark, which one command (`bench/hunt.py`)
-reruns and rewrites: R1 to R3, pydantic, msgspec, Jinja2 and every `ftscalingbench` benchmark on
-3.14 and 3.15, with every finding priced by `try`. In Jinja2 it names MarkupSafe's `Markup`
-class, which every escape takes a reference to through `super()`; making it immortal for the run
-was worth 1.28x at 16 threads on 3.15.2 and 1.38x on 3.14.10. Each finding says what share of
-the threads' CPU time went to dropping references to the object, at least, and what a drop cost
-on average beside an uncontended one timed on the same machine at start; an object that is
-shared but costs no more than that is not a finding. `stinter run --out FILE` saves the report
-as JSON, `stinter report FILE` prints it again, and `--all` lists the objects that were shared
-but not fought over. A finding is named by what holds it: a global, a class attribute
-(`Config.CACHE`), another object's attribute (`SHARED.table`) or an item (`REGISTRY['main']`),
-each with the line that binds it; by the call that handed it to a thread
-(`threading.Thread(args=...)`, `ThreadPoolExecutor.submit`); and, with `--origins`, by the line
-it was created at, from a second run with tracemalloc on that is not measured. On the
-nearest-neighbour search from the forum (`bench/r3_nearest.py`, 10 million points) it names the
-query point every thread reads, its three floats, and the line that hands it to the threads; its
-fix for that, with a slice of the points per thread for the lock wait on the points (which
-Stinter doesn't measure yet), took 8 threads from 0.83x of one thread to 4.88x (same machine,
-CPython 3.15.2, 2026-12-05). aarch64 is built and tested on GitHub's arm64 runner (a 2-CPU
-Neoverse-N2), where the issue 159157 reproducer gets the same finding, at least 7 to 9% of the
-CPU time on those two CPUs (CPython 3.15.2, 2026-12-08); it has no numbers from a larger aarch64
-machine yet, and on those two CPUs the finding sometimes falls just under the 1.5x cost bar
-(1.44x and 1.45x in 2 of 9 runs). The four wheels (3.14t and 3.15t, x86-64 and aarch64,
-`manylinux_2_28`) and the source distribution are built by the release workflow, each wheel
-on its own processor, and each is installed with pip in a clean container and run before it
-is published. Objects are named by matching the ones still alive when the program ends, so naming them
-doesn't change how the program runs: the modern-di reproducer runs within 1% of its own speed
-under Stinter. An object the program drops before it ends has no name unless `--pin` keeps it
-alive, which can change the program's timing (that reproducer runs 50% faster with it), and the
-report says when it was made that way. [ROADMAP.md](https://github.com/satchmakua/stinter/blob/main/ROADMAP.md) has the order.
+**Use 3.15 if you can.** The x86-64 build of 3.14.10 that uv installs drops many shared references
+in code Stinter can't see, half or more of them in most programs measured here, so a report on it
+can miss what matters: the partial above is one finding on 3.15.2 and none on that build.
+`python -m stinter doctor` says whether yours is such a build.
+
+---
+
+## What it does
+
+- **Names the object by what holds it:** a global, a class attribute (`Config.CACHE`), another
+  object's attribute (`SHARED.table`) or an item (`REGISTRY['main']`), with the line that binds
+  it; the call that handed it to a thread; and, with `--origins`, the line that created it.
+- **Says what it costs:** the least share of the threads' CPU time that went to dropping
+  references to it, and what one drop took beside an uncontended drop timed on the same machine.
+  An object that is shared but costs no more than that is not a finding.
+- **Suggests a fix, and measures what one is worth** (`stinter try`).
+- **Saves the report as JSON** (`--out FILE`), prints it again (`stinter report FILE`), and
+  lists what was shared but not fought over (`--all`).
+- **Draws the scaling curve of any program** (`stinter curve`).
+- **Refuses rather than guesses.** If anything about the interpreter isn't as expected, it says
+  why and your program runs unprofiled.
+
+What it has found so far, on CPython 3.15.2 at 16 threads unless it says otherwise
+([bench/results](https://github.com/satchmakua/stinter/blob/main/bench/results/README.md) has
+every run, and one command, `bench/hunt.py`, repeats them):
+
+- **CPython issue 159157:** the shared partial, with the line that calls it.
+- **Jinja2:** MarkupSafe's `Markup` class, which every escape takes a reference to through
+  `super()`. Making it immortal for the run was worth 1.28x, and 1.38x on 3.14.10.
+- **A nearest-neighbour search over 10 million points** (`bench/r3_nearest.py`): the query point
+  every thread reads. The suggested fix, with a slice of the points per thread, took 8 threads
+  from 0.83x of one thread to 4.88x.
+- **The controls** (a partial per thread, a loop over each thread's own data, CPython's own
+  scaling benchmarks): nothing, as it should be, on 3.14 and 3.15.
+
+## Limits
+
+- **Reference counts only.** Time spent waiting for locks is not measured yet.
+- **An object that is gone when the program ends has no name,** unless `--pin` keeps it alive,
+  which can change the program's timing. The report says when it was made that way.
+- **Figures are lower bounds,** because of the drops Stinter can't see (above).
+- **aarch64 has only been run on a 2-CPU machine** (GitHub's arm64 runner). It names the same
+  object there, but the finding sometimes falls just under the cost bar.
+- **Early software, version 0.1.0.** It has been run on uv's and pypa's builds of CPython 3.14.10
+  and 3.15.2. [ROADMAP.md](https://github.com/satchmakua/stinter/blob/main/ROADMAP.md) has what comes next.
 
 ---
 

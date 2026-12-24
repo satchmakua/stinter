@@ -68,7 +68,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="run a program and report the objects its threads fight over",
         usage=(
             "python -m stinter run [-h] [--rate N] [--min-share SHARE] [--pin | --no-pin] "
-            "[--no-repr] [--out FILE] [--origins] [--all] -- command..."
+            "[--no-repr] [--out FILE] [--origins] [--dry-run] [--all] -- command..."
         ),
         description=(
             "Run a program inside this interpreter with the sampler on, then name the "
