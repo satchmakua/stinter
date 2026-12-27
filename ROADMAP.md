@@ -408,14 +408,15 @@ windows and the drop count were built with the tap in M0.3.
   refuse to patch because of the emulator's second thread, as a shipped build must. The
   wheels are workflow artifacts, version 0.0.1; nothing is published.
 
-- [ ] **M4.6 — `stinter 0.1` on PyPI** through Trusted Publishing.
-  **Test:** `python3.15t -m pip install stinter` in a clean container, then `stinter run` on R1
-  names `SHARED`.
-  Ready to publish 2026-12-16, not published: the version is 0.1.0, and a `v*` tag now runs a
-  `publish` job in `.github/workflows/release.yml` after the four wheels and the source
-  distribution pass their checks. It uploads through Trusted Publishing, and only if the tag names the version the files were built as. Left
-  before the tag: the pending publisher on PyPI (project `stinter`, owner `satchmakua`,
-  repository `stinter`, workflow `release.yml`).
+- [x] **M4.6 — `stinter 0.1` on PyPI** through Trusted Publishing.
+  **Test:** `python3.15t -m pip install stinter` in a clean environment, then `stinter run`
+  on R1 names `SHARED`.
+  Done: 0.1.0 published 2026-12-24 ([pypi.org/project/stinter](https://pypi.org/project/stinter/)),
+  four wheels and the source distribution. A `v*` tag runs the `publish` job in
+  `.github/workflows/release.yml` once the files pass their checks, and only if the tag
+  names the version they were built as. Checked 2026-12-27 in a new virtual environment
+  with nothing else in it (CPython 3.15.2, WSL2): R1 at 16 threads names `SHARED`, at least
+  24% of the CPU time, with other programs using nearly all of the machine.
 
 - [ ] **M5 — Hardware ground truth.** `stinter verify` with `perf c2c` and the heap map, on this
   laptop booted into Linux from a USB drive (DESIGN.md §4.5).
